@@ -92,8 +92,16 @@ name = "sunrise-menus"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sunrise-plugin-sdk",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "sunrise-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -9,4 +9,5 @@ description = "First-party, modular DeluxeMenus-parity chest GUI engine for Sunr
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+sunrise-plugin-sdk = { path = "../sunrise-plugin-sdk", features = ["serde"] }
 toml = "0.8"
