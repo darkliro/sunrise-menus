@@ -26,7 +26,12 @@ use serde::{Deserialize, Serialize};
 
 /// Unique player identifier (128-bit UUID, same convention as the other Sunrise crates).
 pub use sunrise_plugin_sdk as sdk;
+pub use sunrise_plugin_sdk::component::Component as SdkComponent;
 pub use sunrise_plugin_sdk::identity::{PlayerId as SdkPlayerId, PlayerRef as SdkPlayerRef};
+pub use sunrise_plugin_sdk::inventory::{
+    Inventory as SdkInventory, InventoryKind as SdkInventoryKind,
+};
+pub use sunrise_plugin_sdk::item::{ItemStack as SdkItemStack, MaterialId as SdkMaterialId};
 pub use sunrise_plugin_sdk::permission::PermissionProvider as SdkPermissionProvider;
 pub use sunrise_plugin_sdk::spatial::Location as SdkLocation;
 
@@ -79,7 +84,10 @@ impl From<sunrise_plugin_sdk::identity::PlayerRef> for PlayerRef {
     }
 }
 
-pub use bridge::{EconomyProvider, PermissionProvider, PlaceholderProvider, SdkPermissionBridge};
+pub use bridge::{
+    EconomyProvider, PermissionProvider, PlaceholderProvider, SdkPermissionBridge,
+    from_sdk_component, from_sdk_item_stack, to_sdk_component, to_sdk_inventory, to_sdk_item_stack,
+};
 pub use command::{CommandReply, Sender};
 pub use config::parse_menu;
 pub use engine::{ClickKind, ClickOutcome, MenuEngine, OpenOutcome, RenderedItem, RenderedMenu};
@@ -99,6 +107,8 @@ pub mod prelude {
     pub use crate::action::{ActionKind, ActionSpec};
     pub use crate::bridge::{
         EconomyProvider, PermissionProvider, PlaceholderProvider, SdkPermissionBridge,
+        from_sdk_component, from_sdk_item_stack, to_sdk_component, to_sdk_inventory,
+        to_sdk_item_stack,
     };
     pub use crate::command::{CommandReply, Sender};
     pub use crate::config::parse_menu;
@@ -138,5 +148,100 @@ mod sdk_bridge_tests {
 
         assert!(SdkPermissionBridge::new(AllowAll).has(&player, "menus.any"));
         assert!(!SdkPermissionBridge::new(DenyAll).has(&player, "menus.any"));
+    }
+
+    #[test]
+    fn component_round_trips_legacy_text() {
+        let comp = to_sdk_component("&6&lShop &7Menu");
+        assert_eq!(comp.to_plain_text(), "Shop Menu");
+        let legacy = from_sdk_component(&comp);
+        assert_eq!(to_sdk_component(&legacy).to_plain_text(), "Shop Menu");
+        assert_eq!(to_sdk_component(&legacy), comp);
+    }
+
+    #[test]
+    fn item_stack_round_trips_rendered_item() -> Result<(), Box<dyn std::error::Error>> {
+        let item = RenderedItem {
+            item_id: "diamond_btn".to_string(),
+            slot: 13,
+            material: "DIAMOND_SWORD".to_string(),
+            amount: 3,
+            display_name: Some("&bDiamond Sword".to_string()),
+            lore: vec!["&7Line 1".to_string(), "&aLine 2".to_string()],
+        };
+        let stack = SdkItemStack::try_from(&item)?;
+        assert_eq!(stack.material.to_string(), "minecraft:diamond_sword");
+        assert_eq!(stack.amount, 3);
+        assert_eq!(
+            stack.display_name.as_ref().map(|c| c.to_plain_text()),
+            Some("Diamond Sword".to_string())
+        );
+        assert_eq!(stack.lore.len(), 2);
+
+        let back = from_sdk_item_stack("diamond_btn", 13, &stack);
+        assert_eq!(back.item_id, "diamond_btn");
+        assert_eq!(back.slot, 13);
+        assert_eq!(back.material, "minecraft:diamond_sword");
+        assert_eq!(back.amount, 3);
+        let stack_again = to_sdk_item_stack(&back)?;
+        assert_eq!(stack_again, stack);
+        Ok(())
+    }
+
+    #[test]
+    fn item_stack_rejects_excessive_amount() {
+        let item = RenderedItem {
+            item_id: "too_many".to_string(),
+            slot: 0,
+            material: "stone".to_string(),
+            amount: 500,
+            display_name: None,
+            lore: Vec::new(),
+        };
+        assert!(to_sdk_item_stack(&item).is_err());
+    }
+
+    #[test]
+    fn inventory_converts_rendered_menu_and_rejects_bad_size()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut items = std::collections::BTreeMap::new();
+        items.insert(
+            4,
+            RenderedItem {
+                item_id: "center".to_string(),
+                slot: 4,
+                material: "emerald".to_string(),
+                amount: 1,
+                display_name: Some("&aBuy".to_string()),
+                lore: vec!["&e100 coins".to_string()],
+            },
+        );
+        let menu = RenderedMenu {
+            name: "shop".to_string(),
+            title: "&6Server Shop".to_string(),
+            size: 27,
+            items,
+        };
+        let inv = SdkInventory::try_from(&menu)?;
+        assert_eq!(inv.kind(), SdkInventoryKind::Chest(3));
+        assert_eq!(inv.size(), 27);
+        assert_eq!(
+            inv.title().map(|t| t.to_plain_text()),
+            Some("Server Shop".to_string())
+        );
+        let Some(slot4) = inv.get(4)? else {
+            return Err("expected item in slot 4".into());
+        };
+        assert_eq!(slot4.material.to_string(), "minecraft:emerald");
+        assert!(inv.get(0)?.is_none());
+
+        let bad_menu = RenderedMenu {
+            name: "bad".to_string(),
+            title: "Bad".to_string(),
+            size: 10,
+            items: std::collections::BTreeMap::new(),
+        };
+        assert!(to_sdk_inventory(&bad_menu).is_err());
+        Ok(())
     }
 }
