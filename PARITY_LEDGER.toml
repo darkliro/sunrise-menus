@@ -1,0 +1,702 @@
+# DeluxeMenus parity ledger for sunrise-menus.
+#
+# Upstream oracle: /tmp/upstream-deluxemenus (HelpChat/DeluxeMenus @ bac8d8d2c92a9c0356dc66a0f7ef6cfe420c7df3).
+# The crate is the pure engine behind a host adapter: it parses menu config, evaluates
+# requirements, resolves placeholders and returns action effects. Inventory creation, command
+# dispatch, chat and sound playback live behind `MenuHost`.
+#
+# status: "done" | "partial" | "todo" | "platform"
+# coverage: done = 1, partial = 0.5, todo = 0, platform = 0
+# wave: 1 core menu | 2 items/actions | 3 commands | 4 providers | 0 platform-only
+
+# ============================================================================
+# 1. Menu configuration and rendering (wave 1)
+# ============================================================================
+
+[[feature]]
+id = "config.toml_document"
+category = "config"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:393-576"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["standalone-menu", "required-title", "required-items", "unknown-keys-ignored"]
+tests = ["invalid_title_and_missing_material_are_errors", "open_commands_accept_string_or_list"]
+notes = "One TOML document per menu; the name is supplied by the caller, like a file name upstream."
+
+[[feature]]
+id = "config.size_normalization"
+category = "config"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:506-537"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["default-54", "round-one-off", "clamp-9-54", "non-multiple-54"]
+tests = ["size_is_normalized_like_upstream"]
+notes = "Bug-compatible with upstream: 10 -> 9, 17 -> 18, 0 -> 9, 55 -> 54."
+
+[[feature]]
+id = "config.open_commands"
+category = "config"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:439-477"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["string-or-list", "lowercase", "trim", "dedupe", "reserved-dm-menu"]
+tests = ["open_commands_accept_string_or_list", "duplicate_and_reserved_commands_are_rejected"]
+notes = "Aliases are registered atomically; `/dm` and `/menu` stay reserved for the router."
+
+[[feature]]
+id = "menu.title_placeholders"
+category = "render"
+kind = "engine"
+upstream = "menu/Menu.java:353-355"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["resolve-per-render", "viewer-scope"]
+tests = ["title_and_item_placeholders_are_resolved"]
+notes = "Titles are resolved against the viewer on every render."
+
+[[feature]]
+id = "menu.update_interval"
+category = "config"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:554-555, menu/options/MenuOptions.java:118"
+status = "done"
+weight = 1
+wave = 1
+semantics = ["default-10", "non-positive-10", "ticks"]
+tests = ["open_runs_open_commands_and_renders"]
+notes = "The host tick loop drives refreshes; the crate exposes the cadence only."
+
+[[feature]]
+id = "menu.open_actions"
+category = "open"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:546-548, menu/Menu.java:352-353"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["run-after-requirements", "before-display"]
+tests = ["open_runs_open_commands_and_renders"]
+notes = "Open commands run after the open requirement passes."
+
+[[feature]]
+id = "menu.open_requirements"
+category = "open"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:539-544, menu/Menu.java:225-250"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["deny-blocks-open", "deny-commands", "success-handlers"]
+tests = ["open_requirement_denies_and_runs_deny_commands"]
+notes = "A denied open returns an error after running deny handlers."
+
+[[feature]]
+id = "menu.open_error_accounting"
+category = "open"
+kind = "engine"
+upstream = "action/ClickActionTask.java"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["actions-continue", "errors-collected", "menu-still-renders"]
+tests = ["open_reports_action_failures_without_losing_the_menu"]
+notes = "One bad action does not discard the frame or stop later actions."
+
+# ============================================================================
+# 2. Items, slots and view requirements (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "item.slot_ranges"
+category = "item"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:821-843"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["single-slot", "number-list", "inclusive-range", "dedupe", "drop-out-of-range"]
+tests = ["slots_accept_ranges_and_numbers", "items_outside_inventory_size_are_not_rendered"]
+notes = "Out-of-range slots are dropped at load time; upstream drops them at render time."
+
+[[feature]]
+id = "item.priority"
+category = "item"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:841-851, menu/Menu.java:300-338"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["lower-number-wins", "per-slot", "stable-id-tiebreak"]
+tests = ["view_requirements_pick_lowest_priority_matching_item", "equal_priority_is_resolved_by_item_id"]
+notes = "Upstream iterates a TreeMap ascending; equal priorities have undefined order there. We break ties by item id."
+
+[[feature]]
+id = "item.view_requirements"
+category = "item"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:775-777, menu/Menu.java:316-330"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["first-matching-priority", "fallthrough", "no-handlers-on-render"]
+tests = ["view_requirements_pick_lowest_priority_matching_item", "view_requirements_fall_through_to_next_priority"]
+notes = "View evaluation is pure: success/deny actions attached to requirements are ignored while rendering."
+
+[[feature]]
+id = "item.display_and_lore"
+category = "item"
+kind = "engine"
+upstream = "menu/MenuItem.java:258-306"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["placeholder-name", "placeholder-lore", "line-per-entry"]
+tests = ["title_and_item_placeholders_are_resolved"]
+notes = "Host decides colour-code translation; the crate only resolves placeholders."
+
+[[feature]]
+id = "item.amount"
+category = "item"
+kind = "engine"
+upstream = "menu/MenuItem.java:232-252"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["fixed", "placeholder", "minimum-1", "maximum-64"]
+tests = ["item_amount_dynamic_placeholder_is_clamped", "slots_accept_ranges_and_numbers"]
+notes = "Dynamic amounts are clamped to the vanilla 1..=64 stack range at render time."
+
+# ============================================================================
+# 3. Click lanes (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "click.any_lane"
+category = "click"
+kind = "engine"
+upstream = "listener/PlayerListener.java:155-158"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["matches-every-click", "highest-precedence"]
+tests = ["any_click_lane_wins_over_specific_lane"]
+notes = "`click_commands` intercepts before every specific lane."
+
+[[feature]]
+id = "click.left_right"
+category = "click"
+kind = "engine"
+upstream = "listener/PlayerListener.java:171-182"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["left", "right", "no-cross-fallback"]
+tests = ["left_and_right_lanes_dispatch_separately", "click_without_matching_lane_is_not_handled"]
+notes = "A plain left click never falls through to the right lane."
+
+[[feature]]
+id = "click.shift_lanes"
+category = "click"
+kind = "engine"
+upstream = "listener/PlayerListener.java:151-170"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["shift-left", "shift-right", "exact-click-type"]
+tests = ["shift_lanes_dispatch_only_with_shift"]
+notes = "Shift lanes only match SHIFT_LEFT / SHIFT_RIGHT, mirroring upstream."
+
+[[feature]]
+id = "click.requirement_deny"
+category = "click"
+kind = "engine"
+upstream = "listener/PlayerListener.java:195-220"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["consume-on-deny", "list-deny-commands", "no-handler-actions"]
+tests = ["denied_click_requirements_consume_click_and_run_deny_actions"]
+notes = "A matching lane consumes the click even when its requirements deny the actions."
+
+# ============================================================================
+# 4. Actions (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "action.player"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:14, action/ClickActionTask.java:100-108"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["no-slash", "viewer-scope", "placeholder-payload"]
+tests = ["player_and_console_actions_dispatch_to_host", "placeholders_are_resolved_in_action_payloads"]
+notes = "A leading slash is stripped before the host dispatch."
+
+[[feature]]
+id = "action.console"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:12, action/ClickActionTask.java:122-124"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["server-scope", "no-slash"]
+tests = ["player_and_console_actions_dispatch_to_host"]
+notes = "Console commands are not player-scoped."
+
+[[feature]]
+id = "action.message"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:18, action/ClickActionTask.java:139-141"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["viewer-only", "placeholder-payload"]
+tests = ["message_sound_close_and_refresh_actions"]
+notes = "Colour translation is a host concern."
+
+[[feature]]
+id = "action.openmenu"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:30-31, action/ClickActionTask.java:166-180"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["first-token", "must-exist", "host-mediated-recursion"]
+tests = ["openmenu_action_opens_existing_menu", "openmenu_unknown_target_is_reported"]
+notes = "The host calls back into the engine; typed menu arguments are not modelled yet."
+
+[[feature]]
+id = "action.close"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:32, action/ClickActionTask.java:162-164"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["viewer-only"]
+tests = ["message_sound_close_and_refresh_actions"]
+notes = "The host owns closing the open inventory."
+
+[[feature]]
+id = "action.sound"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:37, action/ClickActionTask.java:431-540"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["name", "optional-volume", "optional-pitch", "reject-extra-tokens"]
+tests = ["message_sound_close_and_refresh_actions", "invalid_money_and_sound_payloads_are_reported"]
+notes = "Parses `name [volume] [pitch]` with defaults 1.0/1.0; upstream ignores bad extra numbers, we report them."
+
+[[feature]]
+id = "action.refresh"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:33, action/ClickActionTask.java:283-294"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["current-view", "host-triggered"]
+tests = ["message_sound_close_and_refresh_actions"]
+notes = "The host re-renders the viewer's current menu."
+
+[[feature]]
+id = "action.takemoney"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:38, action/ClickActionTask.java:296-321"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["vault-economy", "placeholder-amount", "finite-non-negative", "report-failure"]
+tests = ["takemoney_and_givemoney_use_economy", "failed_withdraw_is_reported_and_balance_is_unchanged"]
+notes = "Missing economy and insufficient funds are reported per action, not panics."
+
+[[feature]]
+id = "action.givemoney"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java:39, action/ClickActionTask.java:313-338"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["vault-economy", "placeholder-amount", "finite-non-negative"]
+tests = ["takemoney_and_givemoney_use_economy"]
+notes = "Deposits go through the economy provider."
+
+[[feature]]
+id = "action.error_accounting"
+category = "action"
+kind = "engine"
+upstream = "action/ClickActionTask.java"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["collect-errors", "continue-batch", "no-panic"]
+tests = ["money_actions_without_economy_are_reported", "invalid_money_and_sound_payloads_are_reported"]
+notes = "Every malformed or rejected action is surfaced in the outcome error list."
+
+# ============================================================================
+# 5. Requirements (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "requirement.permission"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/HasPermissionRequirement.java:14-30"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["has", "not-has", "placeholder-node", "vault-permissions"]
+tests = ["permission_requirement_honours_negation"]
+notes = "The node is placeholder-resolved before the Vault permission check."
+
+[[feature]]
+id = "requirement.money"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/HasMoneyRequirement.java:20-52"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["balance-query", "amount-or-placeholder", "negated", "missing-provider-fails"]
+tests = ["money_requirement_compares_balance"]
+notes = "An absent economy provider fails the requirement, like Vault being unhooked."
+
+[[feature]]
+id = "requirement.numeric"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/InputResultRequirement.java:52-96"
+status = "done"
+weight = 2
+wave = 2
+semantics = [">", ">=", "==", "!=", "<=", "<", "invalid-number-fails", "placeholder-input"]
+tests = ["numeric_comparisons_resolve_placeholders"]
+notes = "Both operands are resolved, then parsed as f64."
+
+[[feature]]
+id = "requirement.string"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/InputResultRequirement.java:30-50"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["equals", "not-equals", "contains", "ignorecase", "negated"]
+tests = ["string_comparisons_match_upstream"]
+notes = "Aliases match RequirementType identifiers; ignorecase uses ASCII case folding."
+
+[[feature]]
+id = "requirement.list_semantics"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/RequirementList.java, config/DeluxeMenusConfig.java:1200-1230"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["optional", "minimum-requirements", "stop-at-success", "list-deny"]
+tests = ["requirement_list_optional_and_minimum"]
+notes = "Default minimum is the non-optional count; upstream's `required++` typo leaves it 0 but the observable result is identical unless stop_at_success is combined with mixed optional entries."
+
+[[feature]]
+id = "requirement.handlers"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/Requirement.java:19-45, RequirementList.java:22-43"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["success-commands", "deny-commands", "returned-not-executed"]
+tests = ["requirement_success_and_deny_handlers_fire"]
+notes = "Evaluation returns handlers; the caller executes them for clicks/opens and ignores them for view rendering."
+
+# ============================================================================
+# 6. Command router (wave 3)
+# ============================================================================
+
+[[feature]]
+id = "command.dm_open"
+category = "command"
+kind = "engine"
+upstream = "command/DeluxeMenusCommand.java:41-61, command/subcommand/OpenCommand.java"
+status = "done"
+weight = 3
+wave = 3
+semantics = ["permission-deluxemenus.open", "player-only", "open-by-name", "requirements-apply"]
+tests = ["dm_open_requires_permission", "dm_open_opens_menu_for_player", "console_cannot_open_menu"]
+notes = "The console bypasses the permission node but still cannot open a viewer menu without a player target."
+
+[[feature]]
+id = "command.dm_list"
+category = "command"
+kind = "engine"
+upstream = "command/subcommand/ListCommand.java"
+status = "done"
+weight = 2
+wave = 3
+semantics = ["permission-deluxemenus.list", "sorted-names", "empty-message"]
+tests = ["dm_list_requires_permission_and_lists_names"]
+notes = "Lists registered menu names in stable order."
+
+[[feature]]
+id = "command.menu_router"
+category = "command"
+kind = "engine"
+upstream = "menu/command/RegistrableMenuCommand.java"
+status = "done"
+weight = 3
+wave = 3
+semantics = ["/menu-name", "open-command-aliases"]
+tests = ["menu_command_and_alias_open_menu"]
+notes = "`/menu <name>` and registered aliases both route through the same open path."
+
+[[feature]]
+id = "command.dm_help"
+category = "command"
+kind = "engine"
+upstream = "command/subcommand/HelpCommand.java, command/DeluxeMenusCommand.java:44-49"
+status = "done"
+weight = 1
+wave = 3
+semantics = ["no-permission", "usage-lines"]
+tests = ["dm_help_is_always_available"]
+notes = "Help is available to players and console."
+
+[[feature]]
+id = "command.unknown"
+category = "command"
+kind = "engine"
+upstream = "command/DeluxeMenusCommand.java:53-58"
+status = "done"
+weight = 1
+wave = 3
+semantics = ["unknown-subcommand-usage", "unknown-menu-error"]
+tests = ["unknown_menu_and_unknown_command_report_usage"]
+notes = "Unknown commands return usage; an unknown menu is a typed error."
+
+# ============================================================================
+# 7. Providers and registry (wave 4)
+# ============================================================================
+
+[[feature]]
+id = "provider.placeholders"
+category = "provider"
+kind = "api"
+upstream = "placeholder/Expansion.java, utils/StringUtils.java"
+status = "done"
+weight = 3
+wave = 4
+semantics = ["object-safe", "viewer-scope", "unknown-left-untouched"]
+tests = ["title_and_item_placeholders_are_resolved"]
+notes = "The adapter owns PlaceholderAPI syntax; the engine only asks for resolved text."
+
+[[feature]]
+id = "provider.permissions"
+category = "provider"
+kind = "api"
+upstream = "hooks/VaultHook.java, requirement/HasPermissionRequirement.java"
+status = "done"
+weight = 3
+wave = 4
+semantics = ["node-check", "object-safe"]
+tests = ["permission_requirement_honours_negation", "dm_open_requires_permission"]
+notes = "Also backs the router's `deluxemenus.open` / `deluxemenus.list` nodes."
+
+[[feature]]
+id = "provider.economy"
+category = "provider"
+kind = "api"
+upstream = "hooks/VaultHook.java, requirement/HasMoneyRequirement.java"
+status = "done"
+weight = 3
+wave = 4
+semantics = ["balance", "withdraw", "deposit", "typed-errors"]
+tests = ["money_requirement_compares_balance", "takemoney_and_givemoney_use_economy"]
+notes = "Money amounts cross the bridge as f64, matching Vault's double API."
+
+[[feature]]
+id = "registry.atomic_insert"
+category = "registry"
+kind = "engine"
+upstream = "menu/Menu.java:80-130"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["unique-name", "unique-command", "reserved-commands", "no-partial-mutation"]
+tests = ["duplicate_and_reserved_commands_are_rejected", "duplicate_menu_names_are_rejected"]
+notes = "Conflicts are rejected before any map is mutated."
+
+[[feature]]
+id = "parity.ledger"
+category = "meta"
+kind = "api"
+upstream = "n/a (crate assembly)"
+status = "done"
+weight = 2
+wave = 4
+semantics = ["every-done-feature-has-tests", "referenced-tests-exist", "valid-status-weight-wave"]
+tests = ["parity_ledger_is_well_formed"]
+notes = "tests/ledger.rs parses this file and cross-checks it against the test sources."
+
+# ============================================================================
+# 8. Known gaps (todo / platform)
+# ============================================================================
+
+[[feature]]
+id = "todo.action_delay_chance"
+category = "action"
+kind = "engine"
+upstream = "action/ClickAction.java:70-142, config/DeluxeMenusConfig.java:1280-1300"
+status = "todo"
+weight = 2
+wave = 2
+semantics = ["delay", "chance"]
+tests = []
+notes = "Delay/chance metadata is not parsed yet; the host scheduler would own delayed execution."
+
+[[feature]]
+id = "todo.action_broadcast_json_exp_meta"
+category = "action"
+kind = "engine"
+upstream = "action/ActionType.java"
+status = "todo"
+weight = 2
+wave = 2
+semantics = ["broadcast", "json", "minimessage", "exp", "permissions", "meta"]
+tests = []
+notes = "Outside the requested action surface; unsupported action types are rejected at load time."
+
+[[feature]]
+id = "todo.click_middle"
+category = "click"
+kind = "engine"
+upstream = "listener/PlayerListener.java:183-187"
+status = "todo"
+weight = 1
+wave = 2
+semantics = ["middle-click"]
+tests = []
+notes = "Only left/right/shift lanes are modelled."
+
+[[feature]]
+id = "todo.requirement_inventory_meta"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/HasItemRequirement.java, HasMetaRequirement.java, IsNearRequirement.java"
+status = "todo"
+weight = 2
+wave = 2
+semantics = ["has-item", "meta", "near", "exp"]
+tests = []
+notes = "Needs inventory, metadata, location and experience providers that are outside this crate's bridge."
+
+[[feature]]
+id = "todo.requirement_javascript_regex"
+category = "requirement"
+kind = "engine"
+upstream = "requirement/JavascriptRequirement.java, RegexMatchesRequirement.java"
+status = "todo"
+weight = 2
+wave = 2
+semantics = ["javascript", "regex", "string-length", "is-object"]
+tests = []
+notes = "Deliberately omitted; unsupported requirement types fail menu loading instead of being ignored."
+
+[[feature]]
+id = "todo.menu_arguments"
+category = "menu"
+kind = "engine"
+upstream = "menu/options/MenuOptions.java:22-30, config/DeluxeMenusConfig.java:479-504"
+status = "todo"
+weight = 2
+wave = 1
+semantics = ["typed-args", "arg-requirements", "args-usage-message"]
+tests = []
+notes = "Menus currently ignore command arguments."
+
+[[feature]]
+id = "todo.menu_title_list"
+category = "menu"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:411-415"
+status = "todo"
+weight = 1
+wave = 1
+semantics = ["animated-titles"]
+tests = []
+notes = "Only a single string title is accepted."
+
+[[feature]]
+id = "todo.menu_close_actions"
+category = "menu"
+kind = "engine"
+upstream = "menu/options/MenuOptions.java:59-72, menu/Menu.java:390-410"
+status = "todo"
+weight = 1
+wave = 1
+semantics = ["close-commands"]
+tests = []
+notes = "Close-time actions are owned by the host inventory listener, not modelled here."
+
+[[feature]]
+id = "todo.item_extra_options"
+category = "item"
+kind = "engine"
+upstream = "menu/options/MenuItemOptions.java, menu/MenuItem.java"
+status = "todo"
+weight = 2
+wave = 2
+semantics = ["enchantments", "nbt", "potion", "banner", "trim", "rgb", "flags", "model-data", "update-flag"]
+tests = []
+notes = "Only material, amount, name and lore are rendered; the rest stays a host adapter concern."
+
+[[feature]]
+id = "platform.inventory_render"
+category = "platform"
+kind = "platform"
+upstream = "menu/Menu.java:360-430, listener/PlayerListener.java"
+status = "platform"
+weight = 2
+wave = 0
+semantics = ["host-inventory", "click-events", "close-events"]
+tests = []
+notes = "The crate returns RenderedMenu; the host owns the chest inventory and raw click events."
+
+[[feature]]
+id = "platform.scheduler"
+category = "platform"
+kind = "platform"
+upstream = "menu/Menu.java:500-560"
+status = "platform"
+weight = 1
+wave = 0
+semantics = ["tick-loop", "refresh-cadence"]
+tests = []
+notes = "update_interval is exposed; the host tick loop decides when to re-render."
+
+[[feature]]
+id = "platform.item_hooks"
+category = "platform"
+kind = "platform"
+upstream = "hooks/**"
+status = "platform"
+weight = 1
+wave = 0
+semantics = ["itemsadder", "mmoitems", "head-database", "oraxen"]
+tests = []
+notes = "Third-party item providers are host adapters; this crate stores the material string verbatim."

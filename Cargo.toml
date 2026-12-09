@@ -1,0 +1,12 @@
+[package]
+name = "sunrise-menus"
+version = "0.1.0"
+edition = "2024"
+license = "PolyForm-Shield-1.0.0"
+rust-version = "1.95"
+description = "First-party, modular DeluxeMenus-parity chest GUI engine for Sunrise servers"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "0.8"
