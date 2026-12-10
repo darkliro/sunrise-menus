@@ -19,14 +19,19 @@ use sunrise_plugin_sdk::plugin::CommandResult;
 use sunrise_plugin_sdk::spatial::Location;
 
 const MENU: &str = r#"
-menu_title = "Shop"
+menu_title = ["Shop", "Shop Two"]
 size = 9
 open_commands = ["[message] welcome %player_name%"]
+close_commands = ["[message] bye %player_name%"]
 
 [items.button]
 material = "STONE"
 slot = 0
 left_click_commands = ["[message] bought"]
+middle_click_commands = ["[message] middle"]
+enchantments = ["DURABILITY;2"]
+hide_attributes = true
+custom_model_data = 7
 "#;
 
 struct ViewerNames;
@@ -124,6 +129,42 @@ fn menus_plugin_boots_serves_commands_events_and_tears_down() -> SdkResult<()> {
     dispatch_event(&mut host, &mut click)?;
     assert!(click.cancelled);
     assert_eq!(service.click_count(), 1);
+    assert!(
+        host.server()
+            .mock_player(player)
+            .expect("mock player")
+            .sent_components()
+            .iter()
+            .any(|component| component.to_plain_text() == "bought")
+    );
+
+    let mut middle = InventoryClickEvent {
+        player,
+        inventory_id: InventoryId::default(),
+        inventory_kind: InventoryKind::Chest(1),
+        holder: None,
+        title: None,
+        clicked_section: Some(InventorySection::Top),
+        slot: 0,
+        raw_slot: 0,
+        click: ClickType::Middle,
+        action: InventoryAction::PickupOne,
+        current_item: None,
+        cursor: None,
+        hotbar_button: None,
+        cancelled: false,
+    };
+    dispatch_event(&mut host, &mut middle)?;
+    assert!(middle.cancelled);
+    assert_eq!(service.click_count(), 2);
+    assert!(
+        host.server()
+            .mock_player(player)
+            .expect("mock player")
+            .sent_components()
+            .iter()
+            .any(|component| component.to_plain_text() == "middle")
+    );
 
     let mut close = InventoryCloseEvent {
         player,
@@ -134,6 +175,14 @@ fn menus_plugin_boots_serves_commands_events_and_tears_down() -> SdkResult<()> {
     dispatch_event(&mut host, &mut close)?;
     assert_eq!(service.close_count(), 1);
     assert!(service.open_menu_name(&viewer).is_none());
+    assert!(
+        host.server()
+            .mock_player(player)
+            .expect("mock player")
+            .sent_components()
+            .iter()
+            .any(|component| component.to_plain_text() == "bye Steve")
+    );
 
     manager.disable_all(&mut host)?;
     assert_eq!(
@@ -255,5 +304,65 @@ fn menus_plugin_loads_data_dir_and_reloads() -> SdkResult<()> {
     assert!(host.folia().folia_handle().is_empty());
 
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn middle_click_is_forwarded_by_the_plugin() -> SdkResult<()> {
+    let world = WorldId::new("overworld")?;
+    let raw = 0x0a1b_2c3d_4e5f_6071_8293_a4b5_c6d7_e8f9;
+    let player = PlayerId::new(raw);
+    let viewer = PlayerRef::new(raw, "Mia");
+    let spawn = Location::at(world, 0.0, 64.0, 0.0);
+
+    let mut host = LiveServerHost::new();
+    host.server_mut()
+        .add_player(MockPlayer::new(player, "Mia", spawn.clone()));
+
+    let engine = MenuEngine::new(Arc::new(ViewerNames), Arc::new(PermitAll), None);
+    let plugin = MenusPlugin::with_engine(engine);
+    let service = plugin.service();
+
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+    manager.enable_all(&mut host)?;
+    service
+        .register_toml("shop", MENU)
+        .expect("register shop menu");
+
+    let actor = CommandActor::player(SdkPlayerRef::new(player, "Mia"), Some(spawn));
+    let (result, _) = dispatch(&mut host, &actor, "/menu shop");
+    assert!(matches!(result, Ok(CommandResult::Ok(_))), "{result:?}");
+    assert_eq!(service.open_menu_name(&viewer), Some("shop".to_owned()));
+
+    let mut click = InventoryClickEvent {
+        player,
+        inventory_id: InventoryId::default(),
+        inventory_kind: InventoryKind::Chest(1),
+        holder: None,
+        title: None,
+        clicked_section: Some(InventorySection::Top),
+        slot: 0,
+        raw_slot: 0,
+        click: ClickType::Middle,
+        action: InventoryAction::PickupOne,
+        current_item: None,
+        cursor: None,
+        hotbar_button: None,
+        cancelled: false,
+    };
+    dispatch_event(&mut host, &mut click)?;
+    assert!(click.cancelled);
+    assert_eq!(service.click_count(), 1);
+    assert!(
+        host.server()
+            .mock_player(player)
+            .expect("mock player")
+            .sent_components()
+            .iter()
+            .any(|component| component.to_plain_text() == "middle")
+    );
+
+    manager.disable_all(&mut host)?;
     Ok(())
 }

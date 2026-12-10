@@ -172,3 +172,90 @@ slot = 9
     assert!(!rendered.items.contains_key(&9));
     assert_eq!(rendered.items.len(), 1);
 }
+
+#[test]
+fn title_list_rotates_on_each_render() {
+    let source = r#"
+menu_title = ["One", "Two", "Three"]
+size = 9
+
+[items.button]
+material = "STONE"
+slot = 0
+"#;
+
+    let mut engine = engine(&[], &[], None);
+    engine.register_toml("menu", source).expect("register");
+
+    let titles: Vec<String> = (0..4)
+        .map(|_| engine.render(&player(), "menu").expect("render").title)
+        .collect();
+    assert_eq!(titles, vec!["One", "Two", "Three", "One"]);
+}
+
+#[test]
+fn extra_item_options_are_rendered() {
+    let source = r#"
+menu_title = "Menu"
+size = 9
+
+[items.button]
+material = "DIAMOND_SWORD"
+slot = 0
+enchantments = ["SHARPNESS;3", "unbreaking;1"]
+hide_attributes = true
+hide_enchantments = true
+custom_model_data = 42
+"#;
+
+    let mut engine = engine(&[], &[], None);
+    engine.register_toml("menu", source).expect("register");
+    let rendered = engine.render(&player(), "menu").expect("render");
+    let item = rendered.items.get(&0).expect("slot 0");
+
+    assert_eq!(
+        item.enchantments,
+        vec![("sharpness".to_string(), 3), ("unbreaking".to_string(), 1)]
+    );
+    assert!(item.hide_attributes);
+    assert!(item.hide_enchantments);
+    assert_eq!(item.model_data, Some(42));
+}
+
+#[test]
+fn glow_adds_hidden_enchantment_when_none_configured() {
+    let source = r#"
+menu_title = "Menu"
+size = 9
+
+[items.button]
+material = "PAPER"
+slot = 0
+glow = true
+"#;
+
+    let mut engine = engine(&[], &[], None);
+    engine.register_toml("menu", source).expect("register");
+    let rendered = engine.render(&player(), "menu").expect("render");
+    let item = rendered.items.get(&0).expect("slot 0");
+
+    assert_eq!(item.enchantments, vec![("unbreaking".to_string(), 1)]);
+    assert!(item.hide_enchantments);
+    assert!(!item.hide_attributes);
+}
+
+#[test]
+fn malformed_enchantment_is_rejected_at_load() {
+    let source = r#"
+menu_title = "Menu"
+
+[items.button]
+material = "PAPER"
+slot = 0
+enchantments = ["no-level"]
+"#;
+
+    let mut engine = engine(&[], &[], None);
+    let error = engine.register_toml("bad", source).expect_err("reject");
+    assert!(error.to_string().contains("no-level"));
+}

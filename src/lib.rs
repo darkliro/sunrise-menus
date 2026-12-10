@@ -93,7 +93,9 @@ pub use bridge::{
 };
 pub use command::{CommandReply, Sender};
 pub use config::parse_menu;
-pub use engine::{ClickKind, ClickOutcome, MenuEngine, OpenOutcome, RenderedItem, RenderedMenu};
+pub use engine::{
+    ClickKind, ClickOutcome, CloseOutcome, MenuEngine, OpenOutcome, RenderedItem, RenderedMenu,
+};
 pub use error::{ActionError, ActionParseError, ConfigError, EconomyError, MenuError};
 pub use host::MenuHost;
 pub use menu::{
@@ -115,7 +117,9 @@ pub mod prelude {
     };
     pub use crate::command::{CommandReply, Sender};
     pub use crate::config::parse_menu;
-    pub use crate::engine::{ClickKind, ClickOutcome, MenuEngine, OpenOutcome, RenderedMenu};
+    pub use crate::engine::{
+        ClickKind, ClickOutcome, CloseOutcome, MenuEngine, OpenOutcome, RenderedMenu,
+    };
     pub use crate::error::{ActionError, ConfigError, EconomyError, MenuError};
     pub use crate::host::MenuHost;
     pub use crate::menu::{MenuDefinition, MenuItemDefinition};
@@ -171,6 +175,10 @@ mod sdk_bridge_tests {
             amount: 3,
             display_name: Some("&bDiamond Sword".to_string()),
             lore: vec!["&7Line 1".to_string(), "&aLine 2".to_string()],
+            enchantments: vec![("sharpness".to_string(), 2)],
+            hide_attributes: true,
+            hide_enchantments: true,
+            model_data: Some(7),
         };
         let stack = SdkItemStack::try_from(&item)?;
         assert_eq!(stack.material.to_string(), "minecraft:diamond_sword");
@@ -190,6 +198,13 @@ mod sdk_bridge_tests {
         assert_eq!(back.slot, 13);
         assert_eq!(back.material, "minecraft:diamond_sword");
         assert_eq!(back.amount, 3);
+        assert_eq!(
+            back.enchantments,
+            vec![("minecraft:sharpness".to_string(), 2)]
+        );
+        assert!(back.hide_attributes);
+        assert!(back.hide_enchantments);
+        assert_eq!(back.model_data, Some(7));
         let stack_again = to_sdk_item_stack(&back)?;
         assert_eq!(stack_again, stack);
         Ok(())
@@ -204,6 +219,10 @@ mod sdk_bridge_tests {
             amount: 500,
             display_name: None,
             lore: Vec::new(),
+            enchantments: Vec::new(),
+            hide_attributes: false,
+            hide_enchantments: false,
+            model_data: None,
         };
         assert!(to_sdk_item_stack(&item).is_err());
     }
@@ -221,6 +240,10 @@ mod sdk_bridge_tests {
                 amount: 1,
                 display_name: Some("&aBuy".to_string()),
                 lore: vec!["&e100 coins".to_string()],
+                enchantments: Vec::new(),
+                hide_attributes: false,
+                hide_enchantments: false,
+                model_data: None,
             },
         );
         let menu = RenderedMenu {

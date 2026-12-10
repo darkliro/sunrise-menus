@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use sunrise_menus::{
-    ActionError, EconomyError, EconomyProvider, MenuEngine, MenuHost, PermissionProvider,
-    PlaceholderProvider, PlayerRef,
+    ActionError, ActionSpec, EconomyError, EconomyProvider, MenuEngine, MenuHost,
+    PermissionProvider, PlaceholderProvider, PlayerRef,
 };
 
 pub fn player() -> PlayerRef {
@@ -150,6 +150,11 @@ pub enum HostEvent {
     Refresh {
         player: String,
     },
+    Delayed {
+        player: String,
+        delay_ticks: u64,
+        action: ActionSpec,
+    },
 }
 
 #[derive(Default)]
@@ -208,6 +213,14 @@ impl MenuHost for RecordingHost {
     fn refresh_menu(&mut self, viewer: &PlayerRef) {
         self.events.push(HostEvent::Refresh {
             player: viewer.name.clone(),
+        });
+    }
+
+    fn schedule_delayed(&mut self, viewer: &PlayerRef, delay_ticks: u64, action: &ActionSpec) {
+        self.events.push(HostEvent::Delayed {
+            player: viewer.name.clone(),
+            delay_ticks,
+            action: action.clone(),
         });
     }
 }

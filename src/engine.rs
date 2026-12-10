@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::PlayerRef;
 use crate::action::{ActionKind, ActionSpec};
@@ -28,6 +29,7 @@ const HELP: [&str; 3] = [
 pub enum ClickKind {
     Left,
     Right,
+    Middle,
     ShiftLeft,
     ShiftRight,
 }
@@ -41,6 +43,10 @@ pub struct RenderedItem {
     pub amount: u32,
     pub display_name: Option<String>,
     pub lore: Vec<String>,
+    pub enchantments: Vec<(String, u16)>,
+    pub hide_attributes: bool,
+    pub hide_enchantments: bool,
+    pub model_data: Option<i32>,
 }
 
 /// One fully resolved menu frame.
@@ -67,11 +73,18 @@ pub struct ClickOutcome {
     pub errors: Vec<ActionError>,
 }
 
+/// Result of running a menu's close actions.
+#[derive(Debug, Clone)]
+pub struct CloseOutcome {
+    pub errors: Vec<ActionError>,
+}
+
 pub struct MenuEngine {
     placeholders: Arc<dyn PlaceholderProvider>,
     permissions: Arc<dyn PermissionProvider>,
     economy: Option<Arc<dyn EconomyProvider>>,
     registry: MenuRegistry,
+    render_sequence: AtomicU64,
 }
 
 impl MenuEngine {
@@ -85,6 +98,7 @@ impl MenuEngine {
             permissions,
             economy,
             registry: MenuRegistry::new(),
+            render_sequence: AtomicU64::new(0),
         }
     }
 
@@ -149,6 +163,21 @@ impl MenuEngine {
         })
     }
 
+    /// Run a menu's close actions. The host calls this from its inventory-close listener.
+    pub fn close(
+        &self,
+        viewer: &PlayerRef,
+        menu_name: &str,
+        host: &mut dyn MenuHost,
+    ) -> Result<CloseOutcome, MenuError> {
+        let menu = self
+            .registry
+            .get(menu_name)
+            .ok_or_else(|| MenuError::UnknownMenu(menu_name.to_string()))?;
+        let errors = self.execute_actions(&menu.close_actions, viewer, host);
+        Ok(CloseOutcome { errors })
+    }
+
     pub fn click(
         &self,
         viewer: &PlayerRef,
@@ -177,6 +206,7 @@ impl MenuEngine {
         match click {
             ClickKind::Left => handlers.extend(item.handlers.left.as_ref()),
             ClickKind::Right => handlers.extend(item.handlers.right.as_ref()),
+            ClickKind::Middle => handlers.extend(item.handlers.middle.as_ref()),
             ClickKind::ShiftLeft => handlers.extend(item.handlers.shift_left.as_ref()),
             ClickKind::ShiftRight => handlers.extend(item.handlers.shift_right.as_ref()),
         }
@@ -322,13 +352,23 @@ impl MenuEngine {
                         .as_deref()
                         .map(|name| context.resolve(name)),
                     lore: item.lore.iter().map(|line| context.resolve(line)).collect(),
+                    enchantments: item.enchantments.clone(),
+                    hide_attributes: item.hide_attributes,
+                    hide_enchantments: item.hide_enchantments,
+                    model_data: item.model_data,
                 },
             );
         }
 
+        let frame = self.render_sequence.fetch_add(1, Ordering::Relaxed);
+        let title = menu
+            .titles
+            .get(frame as usize % menu.titles.len().max(1))
+            .map_or("", String::as_str);
+
         RenderedMenu {
             name: menu.name.clone(),
-            title: context.resolve(&menu.title),
+            title: context.resolve(title),
             size: menu.size,
             items,
         }
@@ -364,13 +404,52 @@ impl MenuEngine {
         viewer: &PlayerRef,
         host: &mut dyn MenuHost,
     ) -> Vec<ActionError> {
-        actions
-            .iter()
-            .filter_map(|action| self.execute_action(action, viewer, host).err())
-            .collect()
+        let mut errors = Vec::new();
+        for action in actions {
+            if !self.chance_passes(action, viewer) {
+                continue;
+            }
+            let delay = self.action_delay(action, viewer);
+            if delay > 0 {
+                host.schedule_delayed(viewer, delay, action);
+                continue;
+            }
+            if let Err(error) = self.execute_action(action, viewer, host) {
+                errors.push(error);
+            }
+        }
+        errors
     }
 
-    fn execute_action(
+    fn chance_passes(&self, action: &ActionSpec, viewer: &PlayerRef) -> bool {
+        let Some(raw) = &action.chance else {
+            return true;
+        };
+        let Ok(chance) = self.placeholders.resolve(viewer, raw).trim().parse::<f64>() else {
+            return false;
+        };
+        if !chance.is_finite() {
+            return false;
+        }
+        chance >= 100.0 || random_percent() <= chance
+    }
+
+    fn action_delay(&self, action: &ActionSpec, viewer: &PlayerRef) -> u64 {
+        let Some(raw) = &action.delay else {
+            return 0;
+        };
+        self.placeholders
+            .resolve(viewer, raw)
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0)
+    }
+
+    /// Execute one action immediately, ignoring its delay and chance modifiers.
+    ///
+    /// Hosts call this from their scheduler once a delayed action is due; the chance check
+    /// already happened when the action was queued.
+    pub fn execute_action(
         &self,
         action: &ActionSpec,
         viewer: &PlayerRef,
@@ -493,4 +572,17 @@ fn parse_sound(payload: &str) -> Result<(&str, f32, f32), ActionError> {
 
 fn help() -> Vec<String> {
     HELP.iter().map(|line| (*line).to_string()).collect()
+}
+
+/// Uniform percentage in `0.0..100.0` with two decimals, matching upstream's roll shape.
+fn random_percent() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    hasher.write_u128(nanos);
+    (hasher.finish() % 10_000) as f64 / 100.0
 }

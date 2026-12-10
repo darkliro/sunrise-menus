@@ -51,12 +51,19 @@ impl ActionKind {
     }
 }
 
-/// One parsed action line: its kind plus the raw executable.
+/// One parsed action line: its kind, the raw executable and the timing modifiers.
+///
+/// `<delay=N>` and `<chance=P>` are stripped from the executable while parsing; both accept
+/// placeholders, resolved at dispatch time. Chance is a percentage, as upstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionSpec {
     pub kind: ActionKind,
     /// Unparsed text after the identifier. Placeholders are resolved at dispatch time.
     pub payload: String,
+    /// Raw delay expression in server ticks, resolved at dispatch time.
+    pub delay: Option<String>,
+    /// Raw chance expression in percent, resolved at dispatch time.
+    pub chance: Option<String>,
 }
 
 impl ActionSpec {
@@ -82,9 +89,40 @@ impl ActionSpec {
             });
         };
 
+        let (delay, payload) = take_tag(payload.trim(), "delay");
+        let (chance, payload) = take_tag(&payload, "chance");
+
         Ok(Self {
             kind,
             payload: payload.trim().to_string(),
+            delay,
+            chance,
         })
     }
+}
+
+/// Remove the first `<name=value>` tag, case-insensitively, returning its value.
+///
+/// Mirrors upstream's `<delay=([^<>]+)>` / `<chance=([^<>]+)>` matchers: a value may not contain
+/// angle brackets, and a malformed tag is left in the payload untouched.
+fn take_tag(input: &str, name: &str) -> (Option<String>, String) {
+    let lower = input.to_ascii_lowercase();
+    let needle = format!("<{name}=");
+    let Some(start) = lower.find(&needle) else {
+        return (None, input.to_string());
+    };
+    let value_start = start + needle.len();
+    let Some(relative_end) = lower[value_start..].find('>') else {
+        return (None, input.to_string());
+    };
+    let value = &input[value_start..value_start + relative_end];
+    if value.is_empty() || value.contains('<') {
+        return (None, input.to_string());
+    }
+
+    let end = value_start + relative_end;
+    let mut rest = String::with_capacity(input.len());
+    rest.push_str(&input[..start]);
+    rest.push_str(&input[end + 1..]);
+    (Some(value.trim().to_string()), rest)
 }

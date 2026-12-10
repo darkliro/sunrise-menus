@@ -4,6 +4,7 @@
 //! placeholders and parses amounts, then hands fully-resolved effects to this host interface.
 
 use crate::PlayerRef;
+use crate::action::ActionSpec;
 
 /// Adapter implemented by the server: inventory display, command dispatch, chat and sound.
 ///
@@ -18,4 +19,8 @@ pub trait MenuHost {
     fn close_menu(&mut self, viewer: &PlayerRef);
     fn play_sound(&mut self, viewer: &PlayerRef, sound: &str, volume: f32, pitch: f32);
     fn refresh_menu(&mut self, viewer: &PlayerRef);
+
+    /// Run `action` after `delay_ticks`. The host scheduler owns the clock and should call
+    /// [`crate::engine::MenuEngine::execute_action`] when the delay elapses.
+    fn schedule_delayed(&mut self, viewer: &PlayerRef, delay_ticks: u64, action: &ActionSpec);
 }

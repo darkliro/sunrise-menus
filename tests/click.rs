@@ -111,6 +111,35 @@ shift_right_click_commands = ["[message] shift right"]
 }
 
 #[test]
+fn middle_click_dispatches_without_left_or_right() {
+    let source = MENU.to_string()
+        + r#"
+middle_click_commands = ["[message] middle"]
+"#;
+
+    let mut engine = engine(&[], &[], None);
+    engine.register_toml("menu", &source).expect("register");
+
+    let mut host = RecordingHost::default();
+    let left = engine
+        .click(&player(), "menu", 0, ClickKind::Left, &mut host)
+        .expect("left click");
+    assert!(!left.handled);
+
+    let middle = engine
+        .click(&player(), "menu", 0, ClickKind::Middle, &mut host)
+        .expect("middle click");
+    assert!(middle.handled);
+    assert_eq!(
+        host.events,
+        vec![HostEvent::Message {
+            player: "Alice".to_string(),
+            text: "middle".to_string()
+        }]
+    );
+}
+
+#[test]
 fn denied_click_requirements_consume_click_and_run_deny_actions() {
     let source = MENU.to_string()
         + r#"

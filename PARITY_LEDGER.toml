@@ -109,6 +109,30 @@ semantics = ["actions-continue", "errors-collected", "menu-still-renders"]
 tests = ["open_reports_action_failures_without_losing_the_menu"]
 notes = "One bad action does not discard the frame or stop later actions."
 
+[[feature]]
+id = "menu.title_list"
+category = "menu"
+kind = "engine"
+upstream = "config/DeluxeMenusConfig.java:411-415"
+status = "done"
+weight = 1
+wave = 1
+semantics = ["string-or-list", "rotating-titles", "per-render-resolution"]
+tests = ["title_list_rotates_on_each_render"]
+notes = "Upstream reads only the first list entry; the crate cycles through entries on each render."
+
+[[feature]]
+id = "menu.close_actions"
+category = "menu"
+kind = "engine"
+upstream = "menu/options/MenuOptions.java:59-72, menu/Menu.java:390-410"
+status = "done"
+weight = 1
+wave = 1
+semantics = ["close-commands", "per-close-resolution"]
+tests = ["close_actions_run_with_placeholders", "menus_without_close_actions_do_nothing"]
+notes = "The host inventory-close listener calls `MenuEngine::close`; action-driven closes skip it like upstream."
+
 # ============================================================================
 # 2. Items, slots and view requirements (wave 2)
 # ============================================================================
@@ -173,6 +197,18 @@ semantics = ["fixed", "placeholder", "minimum-1", "maximum-64"]
 tests = ["item_amount_dynamic_placeholder_is_clamped", "slots_accept_ranges_and_numbers"]
 notes = "Dynamic amounts are clamped to the vanilla 1..=64 stack range at render time."
 
+[[feature]]
+id = "item.extra_options"
+category = "item"
+kind = "engine"
+upstream = "menu/options/MenuItemOptions.java, menu/MenuItem.java"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["enchantments", "glow", "hide-attributes", "hide-enchantments", "model-data"]
+tests = ["extra_item_options_are_rendered", "glow_adds_hidden_enchantment_when_none_configured", "malformed_enchantment_is_rejected_at_load"]
+notes = "Enchantments use `<name>;<level>`; `glow` adds a hidden unbreaking glow when none is configured. `custom_model_data` is an alias for upstream's `model_data`."
+
 # ============================================================================
 # 3. Click lanes (wave 2)
 # ============================================================================
@@ -212,6 +248,18 @@ wave = 2
 semantics = ["shift-left", "shift-right", "exact-click-type"]
 tests = ["shift_lanes_dispatch_only_with_shift"]
 notes = "Shift lanes only match SHIFT_LEFT / SHIFT_RIGHT, mirroring upstream."
+
+[[feature]]
+id = "click.middle"
+category = "click"
+kind = "engine"
+upstream = "listener/PlayerListener.java:183-187"
+status = "done"
+weight = 1
+wave = 2
+semantics = ["middle-click", "no-cross-fallback"]
+tests = ["middle_click_dispatches_without_left_or_right", "middle_click_is_forwarded_by_the_plugin"]
+notes = "Only an exact middle click matches the middle lane."
 
 [[feature]]
 id = "click.requirement_deny"
@@ -288,6 +336,18 @@ wave = 2
 semantics = ["viewer-only"]
 tests = ["message_sound_close_and_refresh_actions"]
 notes = "The host owns closing the open inventory."
+
+[[feature]]
+id = "action.delay_chance"
+category = "action"
+kind = "engine"
+upstream = "action/ClickAction.java:70-142, config/DeluxeMenusConfig.java:1280-1300"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["delay", "chance-percent", "placeholder-modifiers", "chance-before-delay", "host-scheduler"]
+tests = ["delay_and_chance_tags_are_stripped_and_resolved", "chance_skips_actions_it_does_not_roll", "invalid_delay_runs_immediately"]
+notes = "Chance is rolled at dispatch; a passed action with a delay is handed to `MenuHost::schedule_delayed` for the host clock."
 
 [[feature]]
 id = "action.sound"
@@ -558,18 +618,6 @@ notes = "tests/ledger.rs parses this file and cross-checks it against the test s
 # ============================================================================
 
 [[feature]]
-id = "todo.action_delay_chance"
-category = "action"
-kind = "engine"
-upstream = "action/ClickAction.java:70-142, config/DeluxeMenusConfig.java:1280-1300"
-status = "todo"
-weight = 2
-wave = 2
-semantics = ["delay", "chance"]
-tests = []
-notes = "Delay/chance metadata is not parsed yet; the host scheduler would own delayed execution."
-
-[[feature]]
 id = "todo.action_broadcast_json_exp_meta"
 category = "action"
 kind = "engine"
@@ -582,16 +630,16 @@ tests = []
 notes = "Outside the requested action surface; unsupported action types are rejected at load time."
 
 [[feature]]
-id = "todo.click_middle"
-category = "click"
+id = "todo.item_complex_meta"
+category = "item"
 kind = "engine"
-upstream = "listener/PlayerListener.java:183-187"
+upstream = "menu/options/MenuItemOptions.java, menu/MenuItem.java"
 status = "todo"
-weight = 1
+weight = 2
 wave = 2
-semantics = ["middle-click"]
+semantics = ["nbt", "potion", "banner", "trim", "rgb", "flags", "update-flag"]
 tests = []
-notes = "Only left/right/shift lanes are modelled."
+notes = "Only enchantments, glow, hide flags and model data are modelled; the rest stays a host adapter concern."
 
 [[feature]]
 id = "todo.requirement_inventory_meta"
@@ -628,42 +676,6 @@ wave = 1
 semantics = ["typed-args", "arg-requirements", "args-usage-message"]
 tests = []
 notes = "Menus currently ignore command arguments."
-
-[[feature]]
-id = "todo.menu_title_list"
-category = "menu"
-kind = "engine"
-upstream = "config/DeluxeMenusConfig.java:411-415"
-status = "todo"
-weight = 1
-wave = 1
-semantics = ["animated-titles"]
-tests = []
-notes = "Only a single string title is accepted."
-
-[[feature]]
-id = "todo.menu_close_actions"
-category = "menu"
-kind = "engine"
-upstream = "menu/options/MenuOptions.java:59-72, menu/Menu.java:390-410"
-status = "todo"
-weight = 1
-wave = 1
-semantics = ["close-commands"]
-tests = []
-notes = "Close-time actions are owned by the host inventory listener, not modelled here."
-
-[[feature]]
-id = "todo.item_extra_options"
-category = "item"
-kind = "engine"
-upstream = "menu/options/MenuItemOptions.java, menu/MenuItem.java"
-status = "todo"
-weight = 2
-wave = 2
-semantics = ["enchantments", "nbt", "potion", "banner", "trim", "rgb", "flags", "model-data", "update-flag"]
-tests = []
-notes = "Only material, amount, name and lore are rendered; the rest stays a host adapter concern."
 
 [[feature]]
 id = "platform.inventory_render"

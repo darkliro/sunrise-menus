@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sunrise_plugin_sdk::actor::{CommandActor, MessageSink};
@@ -21,8 +21,8 @@ use sunrise_plugin_sdk::server::ServerContext;
 
 use crate::bridge::{PermissionProvider, PlaceholderProvider};
 use crate::{
-    ClickKind, MenuDefinition, MenuEngine, MenuError, MenuHost, PlayerRef, RenderedMenu, Sender,
-    to_sdk_component, to_sdk_inventory,
+    ActionSpec, ClickKind, MenuDefinition, MenuEngine, MenuError, MenuHost, PlayerRef,
+    RenderedMenu, Sender, to_sdk_component, to_sdk_inventory,
 };
 
 const MAX_NESTED_OPENS: usize = 16;
@@ -69,6 +69,7 @@ pub struct MenusService {
     counters: Arc<MenusCounters>,
     data_dir: Arc<Mutex<Option<PathBuf>>>,
     file_menus: Arc<Mutex<BTreeSet<String>>>,
+    closing_via_action: Arc<AtomicBool>,
 }
 
 impl MenusService {
@@ -79,6 +80,7 @@ impl MenusService {
             counters: Arc::new(MenusCounters::default()),
             data_dir: Arc::new(Mutex::new(None)),
             file_menus: Arc::new(Mutex::new(BTreeSet::new())),
+            closing_via_action: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -217,6 +219,18 @@ impl MenusService {
     fn clear_open_menus(&self) {
         self.open_menus().clear();
     }
+
+    fn begin_action_close(&self) {
+        self.closing_via_action.store(true, Ordering::SeqCst);
+    }
+
+    fn end_action_close(&self) {
+        self.closing_via_action.store(false, Ordering::SeqCst);
+    }
+
+    fn is_action_close(&self) -> bool {
+        self.closing_via_action.load(Ordering::SeqCst)
+    }
 }
 
 fn menu_files(dir: &Path) -> Vec<PathBuf> {
@@ -335,7 +349,7 @@ impl Plugin for MenusPlugin {
 
         let close_service = self.service.clone();
         ctx.subscribe::<InventoryCloseEvent>(EventPriority::Normal, move |event, server| {
-            close_service.record_close(&player_ref_for(server, event.player));
+            handle_close(&close_service, event, server);
         });
 
         Ok(())
@@ -477,6 +491,7 @@ fn click_kind(click: ClickType) -> Option<ClickKind> {
     match click {
         ClickType::Left => Some(ClickKind::Left),
         ClickType::Right => Some(ClickKind::Right),
+        ClickType::Middle => Some(ClickKind::Middle),
         ClickType::ShiftLeft => Some(ClickKind::ShiftLeft),
         ClickType::ShiftRight => Some(ClickKind::ShiftRight),
         _ => None,
@@ -513,6 +528,31 @@ fn handle_click(
     drop(engine);
     adapter.flush_messages();
     service.record_click();
+}
+
+fn handle_close(
+    service: &MenusService,
+    event: &mut InventoryCloseEvent,
+    server: &mut dyn ServerContext,
+) {
+    let viewer = player_ref_for(server, event.player);
+    let menu = service.open_menu_name(&viewer);
+    service.record_close(&viewer);
+    if service.is_action_close() {
+        return;
+    }
+    let Some(menu) = menu else {
+        return;
+    };
+
+    let mut adapter = SdkMenuHost::new(server);
+    let engine = service.engine();
+    match engine.close(&viewer, &menu, &mut adapter) {
+        Ok(_) => adapter.flush(&engine, service),
+        Err(err) => adapter.messages.push((viewer.clone(), err.to_string())),
+    }
+    drop(engine);
+    adapter.flush_messages();
 }
 
 struct SdkMenuHost<'a> {
@@ -581,10 +621,12 @@ impl<'a> SdkMenuHost<'a> {
         }
 
         if let Some(viewer) = self.pending_close.take() {
+            service.begin_action_close();
             self.server
                 .with_player(SdkPlayerId::new(viewer.id), &mut |player| {
                     player.close_inventory();
                 });
+            service.end_action_close();
             service.record_close(&viewer);
         }
 
@@ -653,5 +695,15 @@ impl MenuHost for SdkMenuHost<'_> {
 
     fn refresh_menu(&mut self, viewer: &PlayerRef) {
         self.pending_refresh = Some(viewer.clone());
+    }
+
+    fn schedule_delayed(&mut self, _viewer: &PlayerRef, delay_ticks: u64, action: &ActionSpec) {
+        self.server.logger().warn(
+            MenusPlugin::NAME,
+            &format!(
+                "delayed action '{}' (+{delay_ticks} ticks) skipped: the SDK surface has no scheduler callback",
+                action.kind.identifier()
+            ),
+        );
     }
 }

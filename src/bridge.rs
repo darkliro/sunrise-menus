@@ -78,6 +78,22 @@ pub fn to_sdk_item_stack(
             .collect();
         stack = stack.with_lore(lore);
     }
+    for (name, level) in &item.enchantments {
+        let Ok(key) = sunrise_plugin_sdk::pdc::NamespacedKey::parse(&name.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        stack = stack.with_enchantment(key, *level);
+    }
+    if let Some(data) = item.model_data {
+        stack = stack.with_custom_model_data(data);
+    }
+    if item.hide_attributes {
+        stack = stack.with_flag(sunrise_plugin_sdk::item_meta::ItemFlag::HideAttributes);
+    }
+    if item.hide_enchantments {
+        stack = stack.with_flag(sunrise_plugin_sdk::item_meta::ItemFlag::HideEnchants);
+    }
     Ok(stack)
 }
 
@@ -103,6 +119,21 @@ pub fn from_sdk_item_stack(
             .iter()
             .map(from_sdk_component)
             .collect(),
+        enchantments: stack
+            .components
+            .enchantments
+            .iter()
+            .map(|(key, level)| (key.to_string(), *level))
+            .collect(),
+        hide_attributes: stack
+            .components
+            .flags
+            .contains(&sunrise_plugin_sdk::item_meta::ItemFlag::HideAttributes),
+        hide_enchantments: stack
+            .components
+            .flags
+            .contains(&sunrise_plugin_sdk::item_meta::ItemFlag::HideEnchants),
+        model_data: stack.components.custom_model_data,
     }
 }
 

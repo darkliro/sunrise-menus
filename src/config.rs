@@ -27,11 +27,20 @@ pub fn parse_menu(name: &str, source: &str) -> Result<MenuDefinition, ConfigErro
     let raw: RawMenu =
         toml::from_str(source).map_err(|error| ConfigError::Toml(error.to_string()))?;
 
-    let title = raw
+    let titles: Vec<String> = raw
         .menu_title
+        .map(StringOrList::into_vec)
+        .unwrap_or_default()
+        .into_iter()
         .map(|title| title.trim().to_string())
         .filter(|title| !title.is_empty())
-        .ok_or_else(|| ConfigError::menu(name, "menu_title is required and must not be empty"))?;
+        .collect();
+    if titles.is_empty() {
+        return Err(ConfigError::menu(
+            name,
+            "menu_title is required and must not be empty",
+        ));
+    }
 
     let size = normalize_size(raw.size);
     let open_commands = normalize_commands(raw.open_command);
@@ -41,6 +50,7 @@ pub fn parse_menu(name: &str, source: &str) -> Result<MenuDefinition, ConfigErro
         .transpose()?
         .flatten();
     let open_actions = parse_actions(&raw.open_commands, name, None)?;
+    let close_actions = parse_actions(&raw.close_commands, name, None)?;
     let update_interval = raw
         .update_interval
         .filter(|interval| *interval > 0)
@@ -57,11 +67,12 @@ pub fn parse_menu(name: &str, source: &str) -> Result<MenuDefinition, ConfigErro
 
     Ok(MenuDefinition {
         name: name.to_string(),
-        title,
+        titles,
         size,
         open_commands,
         open_requirements,
         open_actions,
+        close_actions,
         update_interval,
         items,
     })
@@ -166,6 +177,20 @@ fn build_item(
             raw.shift_right_click_commands,
             raw.shift_right_click_requirement,
         )?,
+        middle: build_handler(
+            menu,
+            id,
+            raw.middle_click_commands,
+            raw.middle_click_requirement,
+        )?,
+    };
+
+    let (enchantments, glow) = build_enchantments(menu, id, raw.enchantments, raw.glow)?;
+    let model_data = match raw.model_data {
+        Some(data) => Some(i32::try_from(data).map_err(|_| {
+            ConfigError::item(menu, id, format!("model_data {data} does not fit in i32"))
+        })?),
+        None => None,
     };
 
     Ok(MenuItemDefinition {
@@ -176,6 +201,10 @@ fn build_item(
         amount,
         display_name: raw.display_name,
         lore: raw.lore.unwrap_or_default(),
+        enchantments,
+        hide_attributes: raw.hide_attributes.unwrap_or(false),
+        hide_enchantments: raw.hide_enchantments.unwrap_or(false) || glow,
+        model_data,
         view_requirements,
         handlers,
     })
@@ -204,6 +233,46 @@ fn build_handler(
         actions,
         requirements,
     }))
+}
+
+fn build_enchantments(
+    menu: &str,
+    id: &str,
+    raw: Option<Vec<String>>,
+    glow: Option<bool>,
+) -> Result<(Vec<(String, u16)>, bool), ConfigError> {
+    let mut enchantments = Vec::new();
+    for entry in raw.unwrap_or_default() {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((name, level)) = entry.split_once(';') else {
+            return Err(ConfigError::item(
+                menu,
+                id,
+                format!("enchantment '{entry}' must be '<name>;<level>'"),
+            ));
+        };
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(ConfigError::item(menu, id, "enchantment name is empty"));
+        }
+        let level = level
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|level| *level > 0)
+            .unwrap_or(1);
+        enchantments.push((name, level));
+    }
+
+    let glow = glow.unwrap_or(false);
+    if glow && enchantments.is_empty() {
+        enchantments.push(("unbreaking".to_string(), 1));
+    }
+
+    Ok((enchantments, glow))
 }
 
 fn parse_slots(raw_slots: &[RawSlot], size: usize) -> Vec<usize> {
@@ -454,12 +523,14 @@ fn required(
 
 #[derive(Deserialize)]
 struct RawMenu {
-    menu_title: Option<String>,
+    menu_title: Option<StringOrList>,
     size: Option<i64>,
     open_command: Option<StringOrList>,
     open_requirement: Option<RawRequirementList>,
     #[serde(default)]
     open_commands: Vec<String>,
+    #[serde(default)]
+    close_commands: Vec<String>,
     update_interval: Option<i64>,
     #[serde(default)]
     items: BTreeMap<String, RawItem>,
@@ -490,6 +561,12 @@ struct RawItem {
     amount: Option<RawAmount>,
     display_name: Option<String>,
     lore: Option<Vec<String>>,
+    enchantments: Option<Vec<String>>,
+    hide_attributes: Option<bool>,
+    hide_enchantments: Option<bool>,
+    glow: Option<bool>,
+    #[serde(alias = "custom_model_data")]
+    model_data: Option<i64>,
     view_requirement: Option<RawRequirementList>,
     click_commands: Option<Vec<String>>,
     click_requirement: Option<RawRequirementList>,
@@ -501,6 +578,8 @@ struct RawItem {
     shift_left_click_requirement: Option<RawRequirementList>,
     shift_right_click_commands: Option<Vec<String>>,
     shift_right_click_requirement: Option<RawRequirementList>,
+    middle_click_commands: Option<Vec<String>>,
+    middle_click_requirement: Option<RawRequirementList>,
 }
 
 #[derive(Deserialize)]

@@ -230,3 +230,87 @@ fn placeholders_are_resolved_in_action_payloads() {
         }]
     );
 }
+
+#[test]
+fn delay_and_chance_tags_are_stripped_and_resolved() {
+    let source = click_menu(r#""[message] hi <delay=%ticks%> <chance=100>""#);
+    let mut engine = engine(&[("%ticks%", "5")], &[], None);
+    engine.register_toml("menu", &source).expect("register");
+
+    let mut host = RecordingHost::default();
+    let outcome = engine
+        .click(&player(), "menu", 0, ClickKind::Left, &mut host)
+        .expect("click");
+
+    assert!(outcome.errors.is_empty());
+    let [
+        HostEvent::Delayed {
+            player: who,
+            delay_ticks,
+            action,
+        },
+    ] = host.events.as_slice()
+    else {
+        panic!("expected one delayed action, got {:?}", host.events);
+    };
+    assert_eq!(who, "Alice");
+    assert_eq!(*delay_ticks, 5);
+    assert_eq!(action.payload, "hi");
+    assert_eq!(action.delay.as_deref(), Some("%ticks%"));
+    assert_eq!(action.chance.as_deref(), Some("100"));
+
+    let mut later = RecordingHost::default();
+    engine
+        .execute_action(action, &player(), &mut later)
+        .expect("execute delayed action");
+    assert_eq!(
+        later.events,
+        vec![HostEvent::Message {
+            player: "Alice".to_string(),
+            text: "hi".to_string()
+        }]
+    );
+}
+
+#[test]
+fn chance_skips_actions_it_does_not_roll() {
+    let source = click_menu(
+        r#""[message] ran <chance=100>", "[message] skipped <chance=-1>", "[message] invalid <chance=abc>""#,
+    );
+    let mut engine = engine(&[], &[], None);
+    engine.register_toml("menu", &source).expect("register");
+
+    let mut host = RecordingHost::default();
+    let outcome = engine
+        .click(&player(), "menu", 0, ClickKind::Left, &mut host)
+        .expect("click");
+
+    assert!(outcome.errors.is_empty());
+    assert_eq!(
+        host.events,
+        vec![HostEvent::Message {
+            player: "Alice".to_string(),
+            text: "ran".to_string()
+        }]
+    );
+}
+
+#[test]
+fn invalid_delay_runs_immediately() {
+    let source = click_menu(r#""[message] now <delay=soon>""#);
+    let mut engine = engine(&[], &[], None);
+    engine.register_toml("menu", &source).expect("register");
+
+    let mut host = RecordingHost::default();
+    engine
+        .click(&player(), "menu", 0, ClickKind::Left, &mut host)
+        .expect("click");
+
+    assert_eq!(
+        host.events,
+        vec![HostEvent::Message {
+            player: "Alice".to_string(),
+            text: "now".to_string()
+        }]
+    );
+}
