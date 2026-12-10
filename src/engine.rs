@@ -15,6 +15,7 @@ use crate::requirement::EvalContext;
 
 pub const OPEN_PERMISSION: &str = "deluxemenus.open";
 pub const LIST_PERMISSION: &str = "deluxemenus.list";
+pub const RELOAD_PERMISSION: &str = "deluxemenus.reload";
 
 const HELP: [&str; 3] = [
     "/dm open <menu> - open a menu",
@@ -94,6 +95,11 @@ impl MenuEngine {
     pub fn register_toml(&mut self, name: &str, source: &str) -> Result<(), MenuError> {
         let menu = crate::config::parse_menu(name, source)?;
         self.registry.insert(menu)
+    }
+
+    /// Remove a registered menu, releasing its command aliases.
+    pub fn remove(&mut self, name: &str) -> Option<MenuDefinition> {
+        self.registry.remove(name)
     }
 
     pub fn registry(&self) -> &MenuRegistry {
@@ -282,7 +288,7 @@ impl MenuEngine {
         Ok(CommandReply::opened(outcome.menu, outcome.errors))
     }
 
-    fn allowed(&self, sender: &Sender, node: &str) -> bool {
+    pub fn allowed(&self, sender: &Sender, node: &str) -> bool {
         match sender {
             Sender::Console => true,
             Sender::Player(player) => self.permissions.has(player, node),

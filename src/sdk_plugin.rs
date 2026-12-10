@@ -1,6 +1,7 @@
 //! `sunrise-plugin-sdk` v3.3.0 host binding for the chest-GUI menus engine.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -12,6 +13,7 @@ use sunrise_plugin_sdk::events::{InventoryClickEvent, InventoryCloseEvent};
 use sunrise_plugin_sdk::feedback::{Sound, SoundCategory};
 use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
 use sunrise_plugin_sdk::inventory::{ClickType, InventorySection};
+use sunrise_plugin_sdk::lifecycle::PluginLogger;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::pdc::NamespacedKey;
 use sunrise_plugin_sdk::plugin::{CommandResult, PluginMeta};
@@ -52,12 +54,21 @@ struct MenusCounters {
     closes: AtomicU64,
 }
 
+/// Outcome of a data-directory scan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReloadReport {
+    pub loaded: usize,
+    pub failed: usize,
+}
+
 /// Shared menus core exposed to other plugins through the service registry.
 #[derive(Clone)]
 pub struct MenusService {
     engine: Arc<Mutex<MenuEngine>>,
     open_menus: Arc<Mutex<BTreeMap<u128, String>>>,
     counters: Arc<MenusCounters>,
+    data_dir: Arc<Mutex<Option<PathBuf>>>,
+    file_menus: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl MenusService {
@@ -66,6 +77,8 @@ impl MenusService {
             engine: Arc::new(Mutex::new(engine)),
             open_menus: Arc::new(Mutex::new(BTreeMap::new())),
             counters: Arc::new(MenusCounters::default()),
+            data_dir: Arc::new(Mutex::new(None)),
+            file_menus: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
@@ -77,6 +90,74 @@ impl MenusService {
         self.open_menus
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn data_dir(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.data_dir.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn file_menus(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.file_menus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remember where menu files are discovered; called once by the plugin on enable.
+    pub fn set_data_dir(&self, dir: PathBuf) {
+        *self.data_dir() = Some(dir);
+    }
+
+    /// Load menu files from the remembered data directory, replacing previously loaded files.
+    pub fn reload(&self, logger: &dyn PluginLogger) -> ReloadReport {
+        let Some(dir) = self.data_dir().clone() else {
+            return ReloadReport::default();
+        };
+        self.load_dir(&dir, logger, true)
+    }
+
+    fn load_dir(&self, dir: &Path, logger: &dyn PluginLogger, replace: bool) -> ReloadReport {
+        let mut report = ReloadReport::default();
+        let files = menu_files(dir);
+        let mut engine = self.engine();
+        let mut file_menus = self.file_menus();
+
+        if replace {
+            for name in std::mem::take(&mut *file_menus) {
+                engine.remove(&name);
+            }
+        }
+
+        for path in files {
+            let name = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.is_empty() {
+                warn_file(logger, &path, "file name has no menu stem");
+                report.failed += 1;
+                continue;
+            }
+            let source = match std::fs::read_to_string(&path) {
+                Ok(source) => source,
+                Err(error) => {
+                    warn_file(logger, &path, &error.to_string());
+                    report.failed += 1;
+                    continue;
+                }
+            };
+            match engine.register_toml(&name, &source) {
+                Ok(()) => {
+                    file_menus.insert(name);
+                    report.loaded += 1;
+                }
+                Err(error) => {
+                    warn_file(logger, &path, &error.to_string());
+                    report.failed += 1;
+                }
+            }
+        }
+
+        report
     }
 
     pub fn register(&self, menu: MenuDefinition) -> Result<(), MenuError> {
@@ -138,6 +219,38 @@ impl MenusService {
     }
 }
 
+fn menu_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_toml(dir, &mut files);
+    collect_toml(&dir.join("menus"), &mut files);
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn collect_toml(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn warn_file(logger: &dyn PluginLogger, path: &Path, reason: &str) {
+    logger.warn(
+        MenusPlugin::NAME,
+        &format!("skipping menu file {}: {reason}", path.display()),
+    );
+}
+
 /// First-party menus plugin descriptor; owns the engine and registers the menu service.
 pub struct MenusPlugin {
     meta: PluginMeta,
@@ -185,6 +298,9 @@ impl Plugin for MenusPlugin {
     }
 
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        let data_dir = ctx.data_dir();
+        self.service.set_data_dir(data_dir.clone());
+        self.service.load_dir(&data_dir, ctx.logger(), false);
         ctx.register_service(Arc::new(self.service.clone()))?;
 
         let menu_service = self.service.clone();
@@ -238,6 +354,9 @@ fn run_command(
 ) -> CommandResult {
     let sender = sender_for(command.actor);
     let line = command_line(command);
+    if is_dm_reload(&line) {
+        return reload_menus(service, &sender, server, sink);
+    }
     match dispatch_line(service, &sender, &line, server) {
         Ok(result) => {
             for (_, message) in &result.messages {
@@ -257,6 +376,34 @@ fn run_command(
         }
         Err(err) => CommandResult::Error(err.to_string()),
     }
+}
+
+fn is_dm_reload(line: &str) -> bool {
+    let mut parts = line.trim().trim_start_matches('/').split_whitespace();
+    matches!(parts.next(), Some(command) if command.eq_ignore_ascii_case("dm"))
+        && matches!(parts.next(), Some(subcommand) if subcommand.eq_ignore_ascii_case("reload"))
+}
+
+fn reload_menus(
+    service: &MenusService,
+    sender: &Sender,
+    server: &mut dyn ServerContext,
+    sink: &mut dyn MessageSink,
+) -> CommandResult {
+    let allowed = service
+        .engine()
+        .allowed(sender, crate::engine::RELOAD_PERMISSION);
+    if !allowed {
+        sink.send_message(crate::command::NO_PERMISSION);
+        return CommandResult::Ok(None);
+    }
+    let report = service.reload(server.logger());
+    let message = format!(
+        "Reloaded {} menu(s) ({} failed).",
+        report.loaded, report.failed
+    );
+    sink.send_message(&message);
+    CommandResult::Ok(None)
 }
 
 struct DispatchResult {
