@@ -92,8 +92,17 @@ pub fn from_sdk_item_stack(
         slot,
         material: stack.material.to_string(),
         amount: u32::from(stack.amount),
-        display_name: stack.display_name.as_ref().map(from_sdk_component),
-        lore: stack.lore.iter().map(from_sdk_component).collect(),
+        display_name: stack
+            .components
+            .custom_name
+            .as_ref()
+            .map(from_sdk_component),
+        lore: stack
+            .components
+            .lore
+            .iter()
+            .map(from_sdk_component)
+            .collect(),
     }
 }
 

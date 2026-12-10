@@ -21,8 +21,11 @@ pub mod host;
 pub mod menu;
 pub mod registry;
 pub mod requirement;
+pub mod sdk_plugin;
 
 use serde::{Deserialize, Serialize};
+
+pub use sdk_plugin::MenusPlugin;
 
 /// Unique player identifier (128-bit UUID, same convention as the other Sunrise crates).
 pub use sunrise_plugin_sdk as sdk;
@@ -173,10 +176,14 @@ mod sdk_bridge_tests {
         assert_eq!(stack.material.to_string(), "minecraft:diamond_sword");
         assert_eq!(stack.amount, 3);
         assert_eq!(
-            stack.display_name.as_ref().map(|c| c.to_plain_text()),
+            stack
+                .components
+                .custom_name
+                .as_ref()
+                .map(|c| c.to_plain_text()),
             Some("Diamond Sword".to_string())
         );
-        assert_eq!(stack.lore.len(), 2);
+        assert_eq!(stack.components.lore.len(), 2);
 
         let back = from_sdk_item_stack("diamond_btn", 13, &stack);
         assert_eq!(back.item_id, "diamond_btn");
