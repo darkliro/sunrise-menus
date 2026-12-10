@@ -1,0 +1,124 @@
+# sunrise-menus
+
+A first-party chest-GUI menu engine for [Sunrise](https://playsunrise.net/docs/modding)
+servers, with [DeluxeMenus](https://github.com/HelpChat/DeluxeMenus) 2.x parity.
+
+The crate is transport-agnostic. It owns TOML menu parsing, slot priority, render-time
+requirements, placeholder resolution, the click-action vocabulary and the `/menu`/`/dm`
+router. The host server owns the inventory, the command source and the tick loop; UI effects
+go through the `MenuHost` trait.
+
+## What it does
+
+- DeluxeMenus-shaped TOML menus: `menu_title`, `size`, `open_command`, `open_requirement`,
+  `update_interval`, `items.<id>`, priorities and slot ranges.
+- Item options including material, amount, display name, lore, enchantments, glow, hide
+  flags and model data.
+- Open, view and click requirements: permission, money, numeric comparisons, string
+  comparisons, with negation and placeholder expansion.
+- Click lanes for any, left, right, shift-left, shift-right and middle click, plus close
+  actions and title lists.
+- Actions: `[player]`, `[console]`, `[message]`, `[openmenu]`, `[close]`, `[sound]`,
+  `[takemoney]`, `[givemoney]` and `[refresh]`, with `<delay=N>` and `<chance=P>` modifiers.
+- `#![forbid(unsafe_code)]`; no Bukkit inventory or scheduler types.
+
+## Sunrise plugin SDK
+
+| Item | Value |
+| --- | --- |
+| Plugin struct | `MenusPlugin` |
+| Manifest name | `sunrise-menus` |
+| API version | `ApiVersion::new(3, 5)` |
+| Registered service | `MenusService` |
+| Soft dependencies | `sunrise-papi` |
+| Host hooks | `/menu` and `/dm` commands, inventory click/close listeners |
+
+The crate is built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk)
+v3.5.0; `Cargo.lock` pins the SDK to `3.5.0`.
+
+```rust
+use sunrise_menus::MenusPlugin;
+
+let plugin = MenusPlugin::new();
+let service = plugin.service();
+service.register_toml("shop", include_str!("menus/shop.toml"))?;
+```
+
+`MenusPlugin::new()` uses a viewer-name placeholder resolver, a permissive permission gate and
+no economy. `MenusPlugin::with_engine` accepts a caller-built `MenuEngine` so the host can plug
+in real PlaceholderAPI, permission and economy providers.
+
+## Commands
+
+| Invocation | Aliases | Notes |
+| --- | --- | --- |
+| `/menu <menu>` | `/menus` | Open a loaded menu for the sender. |
+| `/dm open <menu>` | `/deluxemenus open <menu>` | Open a menu through the admin router. |
+| `/dm list` | `/deluxemenus list` | List loaded menu names. |
+| `/dm help` | `/deluxemenus help` | Show usage. |
+| `/dm reload` | `/deluxemenus reload` | Rescan the data directory and reload menu files. |
+
+Menu files can also register their own commands through `open_command`, so a menu named
+`shop` can be opened with `/shop`.
+
+Permission nodes honoured by the engine:
+
+- `deluxemenus.open` for `/dm open`
+- `deluxemenus.list` for `/dm list`
+- `deluxemenus.reload` for `/dm reload`
+- any node referenced by a menu or item requirement
+
+The default SDK binding installs an allow-all permission provider, so these checks only take
+effect when the host supplies a real provider through `MenusPlugin::with_engine`. `/menu` and
+menu command aliases are not gated by the router; use the menu's `open_requirement` to gate
+them. Console senders bypass permission checks, matching upstream.
+
+## Persistence and tick behaviour
+
+- Menus are loaded from every `*.toml` file in `<data_dir>` and `<data_dir>/menus/`; the file
+  stem is the menu name.
+- `/dm reload` removes menus previously loaded from files and rescans the directory. Menus
+  registered programmatically through `MenusService::register` are kept.
+- There is no mutable state file: menus are the configuration, and open-menu tracking is
+  in-memory.
+- The plugin registers **no scheduler task**. It renders on open/refresh and reacts to
+  `InventoryClickEvent` and `InventoryCloseEvent`; `update_interval` is exposed for a host
+  that wants periodic re-rendering, and the host tick loop decides when to paint.
+- Nested menu opens are capped at 16 per click chain to prevent loops. Delayed actions are
+  parsed but reported as unsupported by the SDK adapter, which has no scheduler callback.
+
+## Menu example
+
+`menus/shop.toml`:
+
+```toml
+menu_title = "&8Server Shop"
+size = 27
+open_command = "shop"
+
+[items.diamond]
+material = "DIAMOND"
+slot = 13
+amount = 1
+display_name = "&bDiamond"
+lore = ["&7Click to buy"]
+
+left_click_commands = [
+  "[message] &bOne diamond, fresh from the void.",
+  "[sound] ui.button.click 1 1",
+]
+```
+
+## Tests
+
+```bash
+cargo test --locked
+```
+
+Covers TOML parsing, slot priority, rendering, requirement evaluation, every action type,
+click lanes, close handling, the command router, the parity ledger and the SDK lifecycle.
+
+## License
+
+[PolyForm Shield License 1.0.0](https://polyformproject.org/licenses/shield/1.0.0/), as
+declared in `Cargo.toml`.
