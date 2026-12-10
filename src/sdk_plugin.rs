@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk` v3.3.0 host binding for the chest-GUI menus engine.
+//! `sunrise-plugin-sdk` v3.5.0 host binding for the chest-GUI menus engine.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use sunrise_plugin_sdk::inventory::{ClickType, InventorySection};
 use sunrise_plugin_sdk::lifecycle::PluginLogger;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::pdc::NamespacedKey;
-use sunrise_plugin_sdk::plugin::{CommandResult, PluginMeta};
+use sunrise_plugin_sdk::plugin::{ApiVersion, CommandResult, PluginMeta};
 use sunrise_plugin_sdk::server::ServerContext;
 
 use crate::bridge::{PermissionProvider, PlaceholderProvider};
@@ -278,7 +278,8 @@ impl MenusPlugin {
 
     /// Menus engine owned by the caller, so the host decides placeholders, permissions and economy.
     pub fn with_engine(engine: MenuEngine) -> Self {
-        let mut meta = PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"));
+        let mut meta = PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
+            .with_api_version(ApiVersion::new(3, 5));
         meta.soft_depends
             .push(Self::PAPI_SOFT_DEPENDENCY.to_owned());
         Self {
