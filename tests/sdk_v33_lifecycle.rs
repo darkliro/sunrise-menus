@@ -7,7 +7,7 @@ use sunrise_menus::sdk_plugin::{MenusPlugin, MenusService};
 use sunrise_menus::{MenuEngine, PermissionProvider, PlaceholderProvider, PlayerRef};
 use sunrise_plugin_sdk::actor::{CommandActor, VecMessageSink};
 use sunrise_plugin_sdk::error::SdkResult;
-use sunrise_plugin_sdk::event::dispatch_event;
+use sunrise_plugin_sdk::event::{dispatch_event, dispatch_event_observe};
 use sunrise_plugin_sdk::events::{InventoryClickEvent, InventoryCloseEvent};
 use sunrise_plugin_sdk::identity::{InventoryId, PlayerId, PlayerRef as SdkPlayerRef, WorldId};
 use sunrise_plugin_sdk::inventory::{ClickType, InventoryAction, InventoryKind, InventorySection};
@@ -172,7 +172,7 @@ fn menus_plugin_boots_serves_commands_events_and_tears_down() -> SdkResult<()> {
         inventory_kind: InventoryKind::Chest(1),
         holder: None,
     };
-    dispatch_event(&mut host, &mut close)?;
+    dispatch_event_observe(&mut host, &mut close)?;
     assert_eq!(service.close_count(), 1);
     assert!(service.open_menu_name(&viewer).is_none());
     assert!(
