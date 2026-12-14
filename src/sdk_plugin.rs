@@ -293,7 +293,7 @@ impl MenusPlugin {
     /// Menus engine owned by the caller, so the host decides placeholders, permissions and economy.
     pub fn with_engine(engine: MenuEngine) -> Self {
         let mut meta = PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-            .with_api_version(ApiVersion::new(3, 5));
+            .with_api_version(ApiVersion::new(4, 0));
         meta.soft_depends
             .push(Self::PAPI_SOFT_DEPENDENCY.to_owned());
         Self {
