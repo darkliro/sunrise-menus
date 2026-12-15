@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk v7.0.0 host binding for the chest-GUI menus engine.
+//! `sunrise-plugin-sdk v8.0.0` host binding for the chest-GUI menus engine.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use sunrise_plugin_sdk::events::{InventoryClickEvent, InventoryCloseEvent};
 use sunrise_plugin_sdk::feedback::{Sound, SoundCategory};
 use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
 use sunrise_plugin_sdk::inventory::{ClickType, InventorySection};
+use sunrise_plugin_sdk::inventory_tx::{InventoryRef, InventorySlot, InventoryTx, InventoryTxOwner};
 use sunrise_plugin_sdk::lifecycle::PluginLogger;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::pdc::NamespacedKey;
@@ -70,6 +71,7 @@ pub struct MenusService {
     data_dir: Arc<Mutex<Option<PathBuf>>>,
     file_menus: Arc<Mutex<BTreeSet<String>>>,
     closing_via_action: Arc<AtomicBool>,
+    tx_owner: Arc<Mutex<Option<InventoryTxOwner>>>,
 }
 
 impl MenusService {
@@ -81,6 +83,7 @@ impl MenusService {
             data_dir: Arc::new(Mutex::new(None)),
             file_menus: Arc::new(Mutex::new(BTreeSet::new())),
             closing_via_action: Arc::new(AtomicBool::new(false)),
+            tx_owner: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -231,6 +234,14 @@ impl MenusService {
     fn is_action_close(&self) -> bool {
         self.closing_via_action.load(Ordering::SeqCst)
     }
+
+    fn inventory_tx_owner(&self) -> MutexGuard<'_, Option<InventoryTxOwner>> {
+        self.tx_owner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_inventory_tx_owner(&self, owner: Option<InventoryTxOwner>) {
+        *self.inventory_tx_owner() = owner;
+    }
 }
 
 fn menu_files(dir: &Path) -> Vec<PathBuf> {
@@ -313,6 +324,9 @@ impl Plugin for MenusPlugin {
     }
 
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        let owner = ctx.inventory_tx_owner();
+        let has_tx_host = ctx.server().inventory_tx_host().is_some();
+        self.service.set_inventory_tx_owner(has_tx_host.then_some(owner));
         let data_dir = ctx.data_dir();
         self.service.set_data_dir(data_dir.clone());
         self.service.load_dir(&data_dir, ctx.logger(), false);
@@ -356,6 +370,7 @@ impl Plugin for MenusPlugin {
     }
 
     fn on_disable(&mut self, _ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        self.service.set_inventory_tx_owner(None);
         self.service.clear_open_menus();
         Ok(())
     }
@@ -519,15 +534,76 @@ fn handle_click(
         return;
     };
 
+    let mut tx = begin_click_tx(service, server, event.player, slot);
     let mut adapter = SdkMenuHost::new(server);
     let engine = service.engine();
-    match engine.click(&viewer, &menu, slot, click, &mut adapter) {
+    let outcome = engine.click(&viewer, &menu, slot, click, &mut adapter);
+    let tx_outcome = match &outcome {
+        Ok(_) => match tx.take() {
+            Some(mut transaction) => {
+                let result = transaction.commit();
+                if result.is_err() {
+                    transaction.abort();
+                }
+                result
+            }
+            None => Ok(()),
+        },
+        Err(_) => {
+            if let Some(mut transaction) = tx.take() {
+                transaction.abort();
+            }
+            Ok(())
+        }
+    };
+    match outcome {
         Ok(_) => adapter.flush(&engine, service),
         Err(err) => adapter.messages.push((viewer.clone(), err.to_string())),
     }
     drop(engine);
     adapter.flush_messages();
+    drop(adapter);
+    if let Err(error) = tx_outcome {
+        server.logger().warn(
+            MenusPlugin::NAME,
+            &format!("menu click transaction rolled back: {error}"),
+        );
+    }
     service.record_click();
+}
+
+fn begin_click_tx(
+    service: &MenusService,
+    server: &mut dyn ServerContext,
+    player: SdkPlayerId,
+    slot: usize,
+) -> Option<Box<dyn InventoryTx>> {
+    let owner = service.inventory_tx_owner().clone()?;
+    let slot = u16::try_from(slot).ok()?;
+    let transaction = {
+        let host = server.inventory_tx_host()?;
+        host.begin_transaction(&owner)
+    };
+    let mut transaction = match transaction {
+        Ok(transaction) => transaction,
+        Err(error) => {
+            server.logger().warn(
+                MenusPlugin::NAME,
+                &format!("menu click transaction refused: {error}"),
+            );
+            return None;
+        }
+    };
+    let slots = [InventorySlot::new(InventoryRef::Player(player), slot)];
+    if let Err(error) = transaction.reserve(&slots) {
+        transaction.abort();
+        server.logger().warn(
+            MenusPlugin::NAME,
+            &format!("menu click transaction could not reserve slots: {error}"),
+        );
+        return None;
+    }
+    Some(transaction)
 }
 
 fn handle_close(
