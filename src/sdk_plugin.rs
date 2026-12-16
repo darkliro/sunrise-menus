@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk v8.0.0` host binding for the chest-GUI menus engine.
+//! `sunrise-plugin-sdk v8.1.2` host binding for the chest-GUI menus engine.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use sunrise_plugin_sdk::error::SdkResult;
 use sunrise_plugin_sdk::event::{Cancellable, EventPriority};
 use sunrise_plugin_sdk::events::{InventoryClickEvent, InventoryCloseEvent};
 use sunrise_plugin_sdk::feedback::{Sound, SoundCategory};
+use sunrise_plugin_sdk::folia::{FoliaOwner, FoliaTaskId};
 use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
 use sunrise_plugin_sdk::inventory::{ClickType, InventorySection};
 use sunrise_plugin_sdk::inventory_tx::{InventoryRef, InventorySlot, InventoryTx, InventoryTxOwner};
@@ -38,13 +39,43 @@ impl PlaceholderProvider for ViewerNamePlaceholders {
     }
 }
 
-/// Default permission gate; the host swaps in a real provider through [`MenusPlugin::with_engine`].
+/// Fail-closed engine default; SDK handlers check permissions against the live server.
 #[derive(Debug, Default)]
-struct AllowAllPermissions;
+struct DenyAllPermissions;
 
-impl PermissionProvider for AllowAllPermissions {
+impl PermissionProvider for DenyAllPermissions {
     fn has(&self, _player: &PlayerRef, _node: &str) -> bool {
-        true
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+struct SnapshotPermissions {
+    granted: BTreeMap<String, bool>,
+}
+
+impl PermissionProvider for SnapshotPermissions {
+    fn has(&self, _player: &PlayerRef, node: &str) -> bool {
+        self.granted.get(node).copied().unwrap_or(false)
+    }
+}
+
+fn snapshot_permissions(
+    engine: &MenuEngine,
+    server: &dyn ServerContext,
+    viewer: &PlayerRef,
+) -> SnapshotPermissions {
+    let nodes = engine.permission_nodes(viewer);
+    let provider = server.permissions();
+    let player = SdkPlayerId::new(viewer.id);
+    SnapshotPermissions {
+        granted: nodes
+            .into_iter()
+            .map(|node| {
+                let allowed = provider.has_permission(player, &node);
+                (node, allowed)
+            })
+            .collect(),
     }
 }
 
@@ -72,6 +103,9 @@ pub struct MenusService {
     file_menus: Arc<Mutex<BTreeSet<String>>>,
     closing_via_action: Arc<AtomicBool>,
     tx_owner: Arc<Mutex<Option<InventoryTxOwner>>>,
+    server_permissions: bool,
+    folia_owner: Arc<Mutex<Option<FoliaOwner>>>,
+    scheduled_tasks: Arc<Mutex<Vec<FoliaTaskId>>>,
 }
 
 impl MenusService {
@@ -84,6 +118,9 @@ impl MenusService {
             file_menus: Arc::new(Mutex::new(BTreeSet::new())),
             closing_via_action: Arc::new(AtomicBool::new(false)),
             tx_owner: Arc::new(Mutex::new(None)),
+            server_permissions: false,
+            folia_owner: Arc::new(Mutex::new(None)),
+            scheduled_tasks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -242,6 +279,20 @@ impl MenusService {
     fn set_inventory_tx_owner(&self, owner: Option<InventoryTxOwner>) {
         *self.inventory_tx_owner() = owner;
     }
+
+    fn uses_server_permissions(&self) -> bool {
+        self.server_permissions
+    }
+
+    fn folia_owner(&self) -> MutexGuard<'_, Option<FoliaOwner>> {
+        self.folia_owner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn scheduled_tasks(&self) -> MutexGuard<'_, Vec<FoliaTaskId>> {
+        self.scheduled_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn menu_files(dir: &Path) -> Vec<PathBuf> {
@@ -292,25 +343,31 @@ impl MenusPlugin {
     pub const NAME: &'static str = "sunrise-menus";
     pub const PAPI_SOFT_DEPENDENCY: &'static str = "sunrise-papi";
 
-    /// Menus engine with viewer-name placeholders, permissive gates and no economy provider.
+    /// Menus engine with viewer-name placeholders, server-side permission checks and no economy.
     pub fn new() -> Self {
-        Self::with_engine(MenuEngine::new(
-            Arc::new(ViewerNamePlaceholders),
-            Arc::new(AllowAllPermissions),
-            None,
-        ))
+        Self::from_engine(
+            MenuEngine::new(
+                Arc::new(ViewerNamePlaceholders),
+                Arc::new(DenyAllPermissions),
+                None,
+            ),
+            true,
+        )
     }
 
     /// Menus engine owned by the caller, so the host decides placeholders, permissions and economy.
     pub fn with_engine(engine: MenuEngine) -> Self {
+        Self::from_engine(engine, false)
+    }
+
+    fn from_engine(engine: MenuEngine, server_permissions: bool) -> Self {
         let mut meta = PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
             .with_api_version(ApiVersion::new(8, 0));
         meta.soft_depends
             .push(Self::PAPI_SOFT_DEPENDENCY.to_owned());
-        Self {
-            meta,
-            service: MenusService::new(engine),
-        }
+        let mut service = MenusService::new(engine);
+        service.server_permissions = server_permissions;
+        Self { meta, service }
     }
 
     pub fn service(&self) -> MenusService {
@@ -324,6 +381,8 @@ impl Plugin for MenusPlugin {
     }
 
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        *self.service.folia_owner() = Some(ctx.folia_owner());
+        self.service.scheduled_tasks().clear();
         let owner = ctx.inventory_tx_owner();
         let has_tx_host = ctx.server().inventory_tx_host().is_some();
         self.service.set_inventory_tx_owner(has_tx_host.then_some(owner));
@@ -369,7 +428,15 @@ impl Plugin for MenusPlugin {
         Ok(())
     }
 
-    fn on_disable(&mut self, _ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+    fn on_disable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        let owner = self.service.folia_owner().take();
+        let tasks = std::mem::take(&mut *self.service.scheduled_tasks());
+        if let Some(owner) = owner {
+            let scheduler = ctx.server().global_scheduler_mut();
+            for id in tasks {
+                let _ = scheduler.cancel(&owner, id);
+            }
+        }
         self.service.set_inventory_tx_owner(None);
         self.service.clear_open_menus();
         Ok(())
@@ -420,9 +487,19 @@ fn reload_menus(
     server: &mut dyn ServerContext,
     sink: &mut dyn MessageSink,
 ) -> CommandResult {
-    let allowed = service
-        .engine()
-        .allowed(sender, crate::engine::RELOAD_PERMISSION);
+    let allowed = {
+        let engine = service.engine();
+        if service.uses_server_permissions() {
+            let viewer = sender
+                .player()
+                .cloned()
+                .unwrap_or_else(|| PlayerRef::new(0, "Console"));
+            let snapshot = snapshot_permissions(&engine, server, &viewer);
+            engine.allowed_with_permissions(sender, crate::engine::RELOAD_PERMISSION, &snapshot)
+        } else {
+            engine.allowed(sender, crate::engine::RELOAD_PERMISSION)
+        }
+    };
     if !allowed {
         sink.send_message(crate::command::NO_PERMISSION);
         return CommandResult::Ok(None);
@@ -447,22 +524,29 @@ fn dispatch_line(
     line: &str,
     server: &mut dyn ServerContext,
 ) -> Result<DispatchResult, MenuError> {
-    let mut adapter = SdkMenuHost::new(server);
+    let viewer = sender
+        .player()
+        .cloned()
+        .unwrap_or_else(|| PlayerRef::new(0, "Console"));
+    let engine = service.engine();
+    let snapshot;
+    let permissions: &dyn PermissionProvider = if service.uses_server_permissions() {
+        snapshot = snapshot_permissions(&engine, server, &viewer);
+        &snapshot
+    } else {
+        engine.permissions()
+    };
+    let mut adapter = SdkMenuHost::new(server, service);
     let reply = {
-        let engine = service.engine();
-        let reply = engine.dispatch(sender, line, &mut adapter)?;
+        let reply = engine.dispatch_with_permissions(sender, line, &mut adapter, permissions)?;
         if let (Some(menu), Some(viewer)) = (reply.opened.as_ref(), sender.player()) {
             adapter.display(viewer, menu, service);
         }
-        adapter.flush(&engine, service);
+        adapter.flush(&engine, service, permissions);
         reply
     };
     let mut messages = Vec::new();
     if !reply.messages.is_empty() {
-        let viewer = sender
-            .player()
-            .cloned()
-            .unwrap_or_else(|| PlayerRef::new(0, "Console"));
         messages.extend(
             reply
                 .messages
@@ -534,10 +618,18 @@ fn handle_click(
         return;
     };
 
-    let mut tx = begin_click_tx(service, server, event.player, slot);
-    let mut adapter = SdkMenuHost::new(server);
     let engine = service.engine();
-    let outcome = engine.click(&viewer, &menu, slot, click, &mut adapter);
+    let snapshot;
+    let permissions: &dyn PermissionProvider = if service.uses_server_permissions() {
+        snapshot = snapshot_permissions(&engine, server, &viewer);
+        &snapshot
+    } else {
+        engine.permissions()
+    };
+    let mut tx = begin_click_tx(service, server, event.player, slot);
+    let mut adapter = SdkMenuHost::new(server, service);
+    let outcome =
+        engine.click_with_permissions(&viewer, &menu, slot, click, &mut adapter, permissions);
     let tx_outcome = match &outcome {
         Ok(_) => match tx.take() {
             Some(mut transaction) => {
@@ -557,7 +649,7 @@ fn handle_click(
         }
     };
     match outcome {
-        Ok(_) => adapter.flush(&engine, service),
+        Ok(_) => adapter.flush(&engine, service, permissions),
         Err(err) => adapter.messages.push((viewer.clone(), err.to_string())),
     }
     drop(engine);
@@ -621,10 +713,17 @@ fn handle_close(
         return;
     };
 
-    let mut adapter = SdkMenuHost::new(server);
     let engine = service.engine();
+    let snapshot;
+    let permissions: &dyn PermissionProvider = if service.uses_server_permissions() {
+        snapshot = snapshot_permissions(&engine, server, &viewer);
+        &snapshot
+    } else {
+        engine.permissions()
+    };
+    let mut adapter = SdkMenuHost::new(server, service);
     match engine.close(&viewer, &menu, &mut adapter) {
-        Ok(_) => adapter.flush(&engine, service),
+        Ok(_) => adapter.flush(&engine, service, permissions),
         Err(err) => adapter.messages.push((viewer.clone(), err.to_string())),
     }
     drop(engine);
@@ -633,6 +732,7 @@ fn handle_close(
 
 struct SdkMenuHost<'a> {
     server: &'a mut dyn ServerContext,
+    service: &'a MenusService,
     messages: Vec<(PlayerRef, String)>,
     pending_opens: VecDeque<(PlayerRef, String)>,
     pending_close: Option<PlayerRef>,
@@ -640,9 +740,10 @@ struct SdkMenuHost<'a> {
 }
 
 impl<'a> SdkMenuHost<'a> {
-    fn new(server: &'a mut dyn ServerContext) -> Self {
+    fn new(server: &'a mut dyn ServerContext, service: &'a MenusService) -> Self {
         Self {
             server,
+            service,
             messages: Vec::new(),
             pending_opens: VecDeque::new(),
             pending_close: None,
@@ -677,7 +778,12 @@ impl<'a> SdkMenuHost<'a> {
         }
     }
 
-    fn flush(&mut self, engine: &MenuEngine, service: &MenusService) {
+    fn flush(
+        &mut self,
+        engine: &MenuEngine,
+        service: &MenusService,
+        permissions: &dyn PermissionProvider,
+    ) {
         let mut queue = std::mem::take(&mut self.pending_opens);
         let mut depth = 0;
         while let Some((viewer, name)) = queue.pop_front() {
@@ -689,7 +795,7 @@ impl<'a> SdkMenuHost<'a> {
                 break;
             }
             depth += 1;
-            match engine.open(&viewer, &name, self) {
+            match engine.open_with_permissions(&viewer, &name, self, permissions) {
                 Ok(outcome) => self.display(&viewer, &outcome.menu, service),
                 Err(err) => self.messages.push((viewer, err.to_string())),
             }
@@ -708,7 +814,8 @@ impl<'a> SdkMenuHost<'a> {
 
         if let Some(viewer) = self.pending_refresh.take()
             && let Some(name) = service.open_menu_name(&viewer)
-            && let Ok(outcome) = engine.open(&viewer, &name, self)
+            && let Ok(outcome) =
+                engine.open_with_permissions(&viewer, &name, self, permissions)
         {
             self.display(&viewer, &outcome.menu, service);
         }
@@ -773,13 +880,60 @@ impl MenuHost for SdkMenuHost<'_> {
         self.pending_refresh = Some(viewer.clone());
     }
 
-    fn schedule_delayed(&mut self, _viewer: &PlayerRef, delay_ticks: u64, action: &ActionSpec) {
-        self.server.logger().warn(
-            MenusPlugin::NAME,
-            &format!(
-                "delayed action '{}' (+{delay_ticks} ticks) skipped: the SDK surface has no scheduler callback",
-                action.kind.identifier()
+    fn schedule_delayed(&mut self, viewer: &PlayerRef, delay_ticks: u64, action: &ActionSpec) {
+        let owner = self.service.folia_owner().clone();
+        let Some(owner) = owner else {
+            self.server.logger().warn(
+                MenusPlugin::NAME,
+                &format!(
+                    "delayed action '{}' (+{delay_ticks} ticks) skipped: plugin is not enabled",
+                    action.kind.identifier()
+                ),
+            );
+            return;
+        };
+        let service = self.service.clone();
+        let viewer = viewer.clone();
+        let action = action.clone();
+        let identifier = action.kind.identifier();
+        let task = Box::new(move |server: &mut dyn ServerContext| {
+            run_delayed_action(&service, &viewer, &action, server);
+        });
+        let result = self
+            .server
+            .global_scheduler_mut()
+            .run_delayed(&owner, delay_ticks, task);
+        match result {
+            Ok(id) => self.service.scheduled_tasks().push(id),
+            Err(error) => self.server.logger().warn(
+                MenusPlugin::NAME,
+                &format!(
+                    "delayed action '{identifier}' (+{delay_ticks} ticks) could not be scheduled: {error}"
+                ),
             ),
-        );
+        }
     }
+}
+
+fn run_delayed_action(
+    service: &MenusService,
+    viewer: &PlayerRef,
+    action: &ActionSpec,
+    server: &mut dyn ServerContext,
+) {
+    let engine = service.engine();
+    let snapshot;
+    let permissions: &dyn PermissionProvider = if service.uses_server_permissions() {
+        snapshot = snapshot_permissions(&engine, server, viewer);
+        &snapshot
+    } else {
+        engine.permissions()
+    };
+    let mut adapter = SdkMenuHost::new(server, service);
+    if let Err(error) = engine.execute_action(action, viewer, &mut adapter) {
+        adapter.messages.push((viewer.clone(), error.to_string()));
+    }
+    adapter.flush(&engine, service, permissions);
+    drop(engine);
+    adapter.flush_messages();
 }

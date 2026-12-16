@@ -1,6 +1,6 @@
 //! Rendering, requirement evaluation, click dispatch and the command router.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -124,12 +124,75 @@ impl MenuEngine {
         self.registry.get(name)
     }
 
+    pub fn permissions(&self) -> &dyn PermissionProvider {
+        self.permissions.as_ref()
+    }
+
+    /// Resolve every permission node reachable from menus and built-in commands for `viewer`.
+    pub fn permission_nodes(&self, viewer: &PlayerRef) -> BTreeSet<String> {
+        let mut nodes = BTreeSet::new();
+        for node in [OPEN_PERMISSION, LIST_PERMISSION, RELOAD_PERMISSION] {
+            nodes.insert(node.to_owned());
+        }
+        for name in self.registry.names() {
+            let Some(menu) = self.registry.get(name) else {
+                continue;
+            };
+            if let Some(requirements) = &menu.open_requirements {
+                self.collect_permission_nodes(requirements, viewer, &mut nodes);
+            }
+            for item in &menu.items {
+                if let Some(requirements) = &item.view_requirements {
+                    self.collect_permission_nodes(requirements, viewer, &mut nodes);
+                }
+                for handler in [
+                    item.handlers.any.as_ref(),
+                    item.handlers.left.as_ref(),
+                    item.handlers.right.as_ref(),
+                    item.handlers.middle.as_ref(),
+                    item.handlers.shift_left.as_ref(),
+                    item.handlers.shift_right.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(requirements) = &handler.requirements {
+                        self.collect_permission_nodes(requirements, viewer, &mut nodes);
+                    }
+                }
+            }
+        }
+        nodes
+    }
+
+    fn collect_permission_nodes(
+        &self,
+        requirements: &crate::requirement::RequirementList,
+        viewer: &PlayerRef,
+        out: &mut BTreeSet<String>,
+    ) {
+        for entry in &requirements.entries {
+            if let crate::requirement::Requirement::Permission { node, .. } = &entry.requirement {
+                out.insert(self.placeholders.resolve(viewer, node));
+            }
+        }
+    }
+
     pub fn render(&self, viewer: &PlayerRef, menu_name: &str) -> Result<RenderedMenu, MenuError> {
+        self.render_with_permissions(viewer, menu_name, self.permissions.as_ref())
+    }
+
+    pub fn render_with_permissions(
+        &self,
+        viewer: &PlayerRef,
+        menu_name: &str,
+        permissions: &dyn PermissionProvider,
+    ) -> Result<RenderedMenu, MenuError> {
         let menu = self
             .registry
             .get(menu_name)
             .ok_or_else(|| MenuError::UnknownMenu(menu_name.to_string()))?;
-        let context = self.context(viewer);
+        let context = self.context_with(viewer, permissions);
         Ok(self.render_definition(menu, &context))
     }
 
@@ -139,11 +202,21 @@ impl MenuEngine {
         menu_name: &str,
         host: &mut dyn MenuHost,
     ) -> Result<OpenOutcome, MenuError> {
+        self.open_with_permissions(viewer, menu_name, host, self.permissions.as_ref())
+    }
+
+    pub fn open_with_permissions(
+        &self,
+        viewer: &PlayerRef,
+        menu_name: &str,
+        host: &mut dyn MenuHost,
+        permissions: &dyn PermissionProvider,
+    ) -> Result<OpenOutcome, MenuError> {
         let menu = self
             .registry
             .get(menu_name)
             .ok_or_else(|| MenuError::UnknownMenu(menu_name.to_string()))?;
-        let context = self.context(viewer);
+        let context = self.context_with(viewer, permissions);
         let mut errors = Vec::new();
 
         if let Some(requirements) = &menu.open_requirements {
@@ -186,11 +259,23 @@ impl MenuEngine {
         click: ClickKind,
         host: &mut dyn MenuHost,
     ) -> Result<ClickOutcome, MenuError> {
+        self.click_with_permissions(viewer, menu_name, slot, click, host, self.permissions.as_ref())
+    }
+
+    pub fn click_with_permissions(
+        &self,
+        viewer: &PlayerRef,
+        menu_name: &str,
+        slot: usize,
+        click: ClickKind,
+        host: &mut dyn MenuHost,
+        permissions: &dyn PermissionProvider,
+    ) -> Result<ClickOutcome, MenuError> {
         let menu = self
             .registry
             .get(menu_name)
             .ok_or_else(|| MenuError::UnknownMenu(menu_name.to_string()))?;
-        let context = self.context(viewer);
+        let context = self.context_with(viewer, permissions);
 
         let Some(item) = self.select_item(menu, slot, &context) else {
             return Ok(ClickOutcome {
@@ -243,6 +328,16 @@ impl MenuEngine {
         input: &str,
         host: &mut dyn MenuHost,
     ) -> Result<CommandReply, MenuError> {
+        self.dispatch_with_permissions(sender, input, host, self.permissions.as_ref())
+    }
+
+    pub fn dispatch_with_permissions(
+        &self,
+        sender: &Sender,
+        input: &str,
+        host: &mut dyn MenuHost,
+        permissions: &dyn PermissionProvider,
+    ) -> Result<CommandReply, MenuError> {
         let line = input.trim().trim_start_matches('/');
         let mut parts = line.split_whitespace();
         let Some(command) = parts.next() else {
@@ -252,12 +347,12 @@ impl MenuEngine {
         let args: Vec<&str> = parts.collect();
 
         match command.as_str() {
-            "dm" => self.dispatch_dm(sender, &args, host),
+            "dm" => self.dispatch_dm(sender, &args, host, permissions),
             "menu" => {
                 let Some(menu) = args.first() else {
                     return Ok(CommandReply::message(USAGE));
                 };
-                self.open_for_sender(sender, menu, host)
+                self.open_for_sender(sender, menu, host, permissions)
             }
             alias => {
                 let Some(menu) = self.registry.menu_for_command(alias).map(str::to_string) else {
@@ -265,7 +360,7 @@ impl MenuEngine {
                         "Unknown command or menu: /{alias}"
                     )));
                 };
-                self.open_for_sender(sender, &menu, host)
+                self.open_for_sender(sender, &menu, host, permissions)
             }
         }
     }
@@ -275,6 +370,7 @@ impl MenuEngine {
         sender: &Sender,
         args: &[&str],
         host: &mut dyn MenuHost,
+        permissions: &dyn PermissionProvider,
     ) -> Result<CommandReply, MenuError> {
         let Some(subcommand) = args.first() else {
             return Ok(CommandReply::messages(help()));
@@ -283,7 +379,7 @@ impl MenuEngine {
         match subcommand.to_ascii_lowercase().as_str() {
             "help" => Ok(CommandReply::messages(help())),
             "list" => {
-                if !self.allowed(sender, LIST_PERMISSION) {
+                if !allowed_with_permissions(sender, LIST_PERMISSION, permissions) {
                     return Ok(CommandReply::message(NO_PERMISSION));
                 }
                 let names: Vec<&str> = self.registry.names().collect();
@@ -293,13 +389,13 @@ impl MenuEngine {
                 Ok(CommandReply::message(names.join(", ")))
             }
             "open" => {
-                if !self.allowed(sender, OPEN_PERMISSION) {
+                if !allowed_with_permissions(sender, OPEN_PERMISSION, permissions) {
                     return Ok(CommandReply::message(NO_PERMISSION));
                 }
                 let Some(menu) = args.get(1) else {
                     return Ok(CommandReply::message(USAGE));
                 };
-                self.open_for_sender(sender, menu, host)
+                self.open_for_sender(sender, menu, host, permissions)
             }
             _ => Ok(CommandReply::message(USAGE)),
         }
@@ -310,26 +406,37 @@ impl MenuEngine {
         sender: &Sender,
         menu_name: &str,
         host: &mut dyn MenuHost,
+        permissions: &dyn PermissionProvider,
     ) -> Result<CommandReply, MenuError> {
         let Some(player) = sender.player() else {
             return Ok(CommandReply::message(PLAYERS_ONLY));
         };
-        let outcome = self.open(player, menu_name, host)?;
+        let outcome = self.open_with_permissions(player, menu_name, host, permissions)?;
         Ok(CommandReply::opened(outcome.menu, outcome.errors))
     }
 
     pub fn allowed(&self, sender: &Sender, node: &str) -> bool {
-        match sender {
-            Sender::Console => true,
-            Sender::Player(player) => self.permissions.has(player, node),
-        }
+        allowed_with_permissions(sender, node, self.permissions.as_ref())
     }
 
-    fn context<'a>(&'a self, viewer: &'a PlayerRef) -> EvalContext<'a> {
+    pub fn allowed_with_permissions(
+        &self,
+        sender: &Sender,
+        node: &str,
+        permissions: &dyn PermissionProvider,
+    ) -> bool {
+        allowed_with_permissions(sender, node, permissions)
+    }
+
+    fn context_with<'a>(
+        &'a self,
+        viewer: &'a PlayerRef,
+        permissions: &'a dyn PermissionProvider,
+    ) -> EvalContext<'a> {
         EvalContext {
             viewer,
             placeholders: self.placeholders.as_ref(),
-            permissions: self.permissions.as_ref(),
+            permissions,
             economy: self.economy.as_deref(),
         }
     }
@@ -507,6 +614,17 @@ impl MenuEngine {
         }
 
         Ok(())
+    }
+}
+
+fn allowed_with_permissions(
+    sender: &Sender,
+    node: &str,
+    permissions: &dyn PermissionProvider,
+) -> bool {
+    match sender {
+        Sender::Console => true,
+        Sender::Player(player) => permissions.has(player, node),
     }
 }
 

@@ -28,14 +28,14 @@ go through the `MenuHost` trait.
 | --- | --- |
 | Plugin struct | `MenusPlugin` |
 | Manifest name | `sunrise-menus` |
-| API version | `ApiVersion::new(5, 0)` |
+| API version | `ApiVersion::new(8, 0)` |
 | Registered service | `MenusService` |
 | Soft dependencies | `sunrise-papi` |
-| Host hooks | `/menu` and `/dm` commands, inventory click/close listeners |
+| Host hooks | `/menu` and `/dm` commands, inventory click/close listeners, click transactions |
 
 The crate is built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk)
-v5.0.0; `Cargo.lock` pins the SDK to `5.0.0`. A 5.0 host rejects 4.x declarations, so this build
-loads only on an SDK 5.0 host.
+v8.1.2; `Cargo.lock` pins the SDK to `8.1.2`. A 8.x host rejects other major declarations, so
+this build loads only on an SDK 8 host.
 
 ```rust
 use sunrise_menus::MenusPlugin;
@@ -45,9 +45,14 @@ let service = plugin.service();
 service.register_toml("shop", include_str!("menus/shop.toml"))?;
 ```
 
-`MenusPlugin::new()` uses a viewer-name placeholder resolver, a permissive permission gate and
-no economy. `MenusPlugin::with_engine` accepts a caller-built `MenuEngine` so the host can plug
-in real PlaceholderAPI, permission and economy providers.
+`MenusPlugin::new()` uses a viewer-name placeholder resolver, checks permissions against the
+host `ServerContext` permission provider and has no economy. `MenusPlugin::with_engine` accepts
+a caller-built `MenuEngine` so the host can plug in real PlaceholderAPI, permission and economy
+providers; those providers stay in charge of that engine.
+
+On enable the plugin adopts the host `InventoryTxHost` when present: top-inventory clicks run
+inside a reserved `InventoryTx` owned by the plugin, commit only when the click succeeds, and
+roll back on failure. Disable aborts/cleans the transaction owner.
 
 ## Commands
 
@@ -62,17 +67,18 @@ in real PlaceholderAPI, permission and economy providers.
 Menu files can also register their own commands through `open_command`, so a menu named
 `shop` can be opened with `/shop`.
 
-Permission nodes honoured by the engine:
+Permission nodes honoured by the SDK binding:
 
 - `deluxemenus.open` for `/dm open`
 - `deluxemenus.list` for `/dm list`
 - `deluxemenus.reload` for `/dm reload`
-- any node referenced by a menu or item requirement
+- any node referenced by a menu, item view or click requirement
 
-The default SDK binding installs an allow-all permission provider, so these checks only take
-effect when the host supplies a real provider through `MenusPlugin::with_engine`. `/menu` and
-menu command aliases are not gated by the router; use the menu's `open_requirement` to gate
-them. Console senders bypass permission checks, matching upstream.
+The default SDK binding resolves each operation's permission nodes against the live
+`ServerContext` `PermissionProvider`, so missing nodes deny commands, opens, hidden items and
+gated click actions. `/menu` and menu command aliases are not gated by the router; use the
+menu's `open_requirement` to gate them. Console senders bypass permission checks, matching
+upstream.
 
 ## Persistence and tick behaviour
 
@@ -82,11 +88,13 @@ them. Console senders bypass permission checks, matching upstream.
   registered programmatically through `MenusService::register` are kept.
 - There is no mutable state file: menus are the configuration, and open-menu tracking is
   in-memory.
-- The plugin registers **no scheduler task**. It renders on open/refresh and reacts to
-  `InventoryClickEvent` and `InventoryCloseEvent`; `update_interval` is exposed for a host
-  that wants periodic re-rendering, and the host tick loop decides when to paint.
-- Nested menu opens are capped at 16 per click chain to prevent loops. Delayed actions are
-  parsed but reported as unsupported by the SDK adapter, which has no scheduler callback.
+- The plugin renders on open/refresh and reacts to `InventoryClickEvent` and
+  `InventoryCloseEvent`; `update_interval` is exposed for a host that wants periodic
+  re-rendering, and the host tick loop decides when to paint.
+- Delayed actions (`<delay=N>` ticks) are scheduled as one-shot tasks on the SDK
+  `GlobalRegionScheduler` using the plugin's stored `FoliaOwner`. Pending tasks are cancelled on
+  disable and the owner is cleared.
+- Nested menu opens are capped at 16 per click chain to prevent loops.
 
 ## Menu example
 
@@ -117,7 +125,8 @@ cargo test --locked
 ```
 
 Covers TOML parsing, slot priority, rendering, requirement evaluation, every action type,
-click lanes, close handling, the command router, the parity ledger and the SDK lifecycle.
+click lanes, close handling, the command router, the parity ledger, SDK lifecycle, live
+permission enforcement, InventoryTxHost transactions and scheduled delayed actions.
 
 ## License
 
