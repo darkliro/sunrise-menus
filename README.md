@@ -1,7 +1,7 @@
 # sunrise-menus
 
 A first-party chest-GUI menu engine for [Sunrise](https://playsunrise.net/docs/modding)
-servers, with [DeluxeMenus](https://github.com/HelpChat/DeluxeMenus) 2.x parity.
+servers, compatible with [DeluxeMenus](https://github.com/HelpChat/DeluxeMenus) 2.x.
 
 The crate is transport-agnostic. It owns TOML menu parsing, slot priority, render-time
 requirements, placeholder resolution, the click-action vocabulary and the `/menu`/`/dm`
@@ -125,8 +125,15 @@ cargo test --locked
 ```
 
 Covers TOML parsing, slot priority, rendering, requirement evaluation, every action type,
-click lanes, close handling, the command router, the parity ledger, SDK lifecycle, live
+click lanes, close handling, the command router, the compatibility ledger, SDK lifecycle, live
 permission enforcement, InventoryTxHost transactions and scheduled delayed actions.
+
+## Clean-room provenance
+
+Clean-room implementation: zero upstream Java code is copied, translated, linked, or
+vendored. It is written from the public DeluxeMenus documentation and aims to be compatible
+with DeluxeMenus 2.x behaviour. The compatibility ledger tracked in this repository is a
+compatibility checklist, not derived source.
 
 ## License
 
