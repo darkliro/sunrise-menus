@@ -114,9 +114,7 @@ fn sent_texts(host: &LiveServerHost, player: PlayerId) -> Vec<String> {
         .collect()
 }
 
-fn enable_new_plugin(
-    host: &mut LiveServerHost,
-) -> SdkResult<(PluginManager, MenusService)> {
+fn enable_new_plugin(host: &mut LiveServerHost) -> SdkResult<(PluginManager, MenusService)> {
     let plugin = MenusPlugin::new();
     let service = plugin.service();
     let mut manager = PluginManager::new();
@@ -171,8 +169,7 @@ fn new_plugin_checks_server_permissions_for_commands_menus_and_clicks() -> SdkRe
     granted.set(player, "shop.vip", Tristate::True);
     granted.set(player, "shop.open", Tristate::True);
     granted.set(player, "deluxemenus.list", Tristate::True);
-    host.server_mut()
-        .set_permission_provider(Box::new(granted));
+    host.server_mut().set_permission_provider(Box::new(granted));
 
     let (_, messages) = dispatch(&mut host, &actor, "/dm list");
     assert_eq!(messages, vec!["gate, shop".to_owned()]);
@@ -184,13 +181,15 @@ fn new_plugin_checks_server_permissions_for_commands_menus_and_clicks() -> SdkRe
     let (result, _) = dispatch(&mut host, &actor, "/menu shop");
     assert!(matches!(result, Ok(CommandResult::Ok(_))), "{result:?}");
     click_slot(&mut host, player, 4)?;
-    assert_eq!(sent_texts(&host, player), vec!["no buy permission".to_owned()]);
+    assert_eq!(
+        sent_texts(&host, player),
+        vec!["no buy permission".to_owned()]
+    );
 
     let mut granted = MapPermissionProvider::new();
     granted.set(player, "shop.vip", Tristate::True);
     granted.set(player, "shop.buy", Tristate::True);
-    host.server_mut()
-        .set_permission_provider(Box::new(granted));
+    host.server_mut().set_permission_provider(Box::new(granted));
 
     let (result, _) = dispatch(&mut host, &actor, "/menu shop");
     assert!(matches!(result, Ok(CommandResult::Ok(_))), "{result:?}");
@@ -241,7 +240,9 @@ fn delayed_actions_run_on_the_sdk_scheduler() -> SdkResult<()> {
     let mut manager = PluginManager::new();
     manager.register(Box::new(plugin))?;
     manager.enable_all(&mut host)?;
-    service.register_toml("delayed", DELAYED).expect("register delayed");
+    service
+        .register_toml("delayed", DELAYED)
+        .expect("register delayed");
 
     let actor = CommandActor::player(SdkPlayerRef::new(player, "Alex"), Some(spawn));
     let (result, _) = dispatch(&mut host, &actor, "/menu delayed");
@@ -276,7 +277,9 @@ fn disabling_cancels_pending_delayed_actions() -> SdkResult<()> {
         .add_player(MockPlayer::new(player, "Mia", spawn.clone()));
 
     let (mut manager, service) = enable_new_plugin(&mut host)?;
-    service.register_toml("delayed", DELAYED).expect("register delayed");
+    service
+        .register_toml("delayed", DELAYED)
+        .expect("register delayed");
     let actor = CommandActor::player(SdkPlayerRef::new(player, "Mia"), Some(spawn));
     let (result, _) = dispatch(&mut host, &actor, "/menu delayed");
     assert!(matches!(result, Ok(CommandResult::Ok(_))), "{result:?}");

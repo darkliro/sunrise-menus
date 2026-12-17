@@ -14,7 +14,9 @@ use sunrise_plugin_sdk::feedback::{Sound, SoundCategory};
 use sunrise_plugin_sdk::folia::{FoliaOwner, FoliaTaskId};
 use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
 use sunrise_plugin_sdk::inventory::{ClickType, InventorySection};
-use sunrise_plugin_sdk::inventory_tx::{InventoryRef, InventorySlot, InventoryTx, InventoryTxOwner};
+use sunrise_plugin_sdk::inventory_tx::{
+    InventoryRef, InventorySlot, InventoryTx, InventoryTxOwner,
+};
 use sunrise_plugin_sdk::lifecycle::PluginLogger;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::pdc::NamespacedKey;
@@ -285,7 +287,9 @@ impl MenusService {
     }
 
     fn folia_owner(&self) -> MutexGuard<'_, Option<FoliaOwner>> {
-        self.folia_owner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.folia_owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn scheduled_tasks(&self) -> MutexGuard<'_, Vec<FoliaTaskId>> {
@@ -385,7 +389,8 @@ impl Plugin for MenusPlugin {
         self.service.scheduled_tasks().clear();
         let owner = ctx.inventory_tx_owner();
         let has_tx_host = ctx.server().inventory_tx_host().is_some();
-        self.service.set_inventory_tx_owner(has_tx_host.then_some(owner));
+        self.service
+            .set_inventory_tx_owner(has_tx_host.then_some(owner));
         let data_dir = ctx.data_dir();
         self.service.set_data_dir(data_dir.clone());
         self.service.load_dir(&data_dir, ctx.logger(), false);
@@ -814,8 +819,7 @@ impl<'a> SdkMenuHost<'a> {
 
         if let Some(viewer) = self.pending_refresh.take()
             && let Some(name) = service.open_menu_name(&viewer)
-            && let Ok(outcome) =
-                engine.open_with_permissions(&viewer, &name, self, permissions)
+            && let Ok(outcome) = engine.open_with_permissions(&viewer, &name, self, permissions)
         {
             self.display(&viewer, &outcome.menu, service);
         }

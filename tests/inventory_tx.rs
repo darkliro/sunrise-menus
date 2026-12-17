@@ -27,7 +27,6 @@ use sunrise_plugin_sdk::scoreboard::Scoreboard;
 use sunrise_plugin_sdk::server::{CommandHost, DynScheduler, PluginHost, ServerContext, TickPhase};
 use sunrise_plugin_sdk::world::{ContainerWorld, World};
 
-use sunrise_plugin_sdk::permission::PermissionProvider as SdkPermissionProvider;
 use sunrise_menus::sdk_plugin::{MenusPlugin, MenusService};
 use sunrise_menus::{
     MenuEngine, PermissionProvider as MenuPermissionProvider,
@@ -41,6 +40,7 @@ use sunrise_plugin_sdk::inventory::{ClickType, InventoryAction, InventoryKind, I
 use sunrise_plugin_sdk::inventory_tx::{
     InventoryRef, InventorySlot, InventoryTxEngine, InventoryTxHost,
 };
+use sunrise_plugin_sdk::permission::PermissionProvider as SdkPermissionProvider;
 use sunrise_plugin_sdk::plugin::CommandResult;
 
 struct TestHost {
@@ -106,9 +106,7 @@ impl ServerContext for TestHost {
         None
     }
 
-    fn inventory_tx_host(
-        &mut self,
-    ) -> Option<&mut dyn InventoryTxHost> {
+    fn inventory_tx_host(&mut self) -> Option<&mut dyn InventoryTxHost> {
         self.tx_enabled
             .then_some(&mut self.inventory_tx as &mut dyn InventoryTxHost)
     }
@@ -127,9 +125,7 @@ impl ServerContext for TestHost {
         None
     }
 
-    fn hologram_host(
-        &mut self,
-    ) -> Option<&mut dyn sunrise_plugin_sdk::hologram::HologramHost> {
+    fn hologram_host(&mut self) -> Option<&mut dyn sunrise_plugin_sdk::hologram::HologramHost> {
         None
     }
 
@@ -333,7 +329,6 @@ impl PluginHost for TestHost {
         PluginHost::revoke_plugin_generations(&mut self.inner, name);
     }
 }
-
 
 const MENU: &str = r#"
 menu_title = "Shop"

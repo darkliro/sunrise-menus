@@ -259,7 +259,14 @@ impl MenuEngine {
         click: ClickKind,
         host: &mut dyn MenuHost,
     ) -> Result<ClickOutcome, MenuError> {
-        self.click_with_permissions(viewer, menu_name, slot, click, host, self.permissions.as_ref())
+        self.click_with_permissions(
+            viewer,
+            menu_name,
+            slot,
+            click,
+            host,
+            self.permissions.as_ref(),
+        )
     }
 
     pub fn click_with_permissions(
